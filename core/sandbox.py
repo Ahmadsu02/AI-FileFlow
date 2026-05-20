@@ -31,6 +31,11 @@ class Sandbox:
             if part in FORBIDDEN_NAMES:
                 return False
 
+        # Check for forbidden extensions
+        from config import FORBIDDEN_EXTENSIONS
+        if target.suffix.lower() in FORBIDDEN_EXTENSIONS:
+            return False
+
         # Check that the path is inside at least one allowed folder
         for allowed in self.allowed:
             try:
@@ -55,6 +60,12 @@ class Sandbox:
             )
         return target
 
+    # ----------------------------------------
+    # Check multiple paths at once
+    # ----------------------------------------
+    def validate_many(self, paths: list, operation: str = "access"):
+        """Validate a list of paths at once"""
+        return [self.validate(p, operation) for p in paths]
     # ----------------------------------------
     # Add an allowed folder at runtime
     # ----------------------------------------

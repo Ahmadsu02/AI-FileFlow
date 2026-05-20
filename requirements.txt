@@ -1,0 +1,10 @@
+anthropic
+openai
+requests
+streamlit
+faiss-cpu
+pymupdf
+python-docx
+sentence-transformers
+numpy
+python-dotenv
