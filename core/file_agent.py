@@ -8,7 +8,7 @@ from pathlib import Path
 from core.sandbox import Sandbox, SandboxViolation
 from core.undo_manager import UndoManager
 from config import REQUIRE_DELETE_CONFIRMATION
-from config import REQUIRE_DELETE_CONFIRMATION, MAX_BATCH_SIZE
+
 
 class FileAgent:
 
@@ -98,10 +98,10 @@ class FileAgent:
             return False  # UI must ask the user first
         self.undo_manager.record_delete(path)
         if path.is_dir():
-            shutil.rmtree(str(path))
+            shutil.rmtree(str(path))  # حذف مجلد كامل مع محتواه
             print(f"[+] Deleted folder: {path.name}")
         else:
-            path.unlink()
+            path.unlink()             # حذف ملف عادي
             print(f"[+] Deleted file: {path.name}")
 
         self._log("delete", path)
@@ -192,6 +192,7 @@ class FileAgent:
     # Search files by extension
     # ================================================
     def find_files(self, folder_path, extension: str = None) -> list:
+        """بدور على ملفات بمجلد، مع فلتر اختياري بالامتداد"""
         path = self.sandbox.validate(folder_path, "search")
 
         if not path.is_dir():
@@ -286,7 +287,7 @@ class FileAgent:
         if min_size_kb is not None:
             files = [f for f in files if f.stat().st_size / 1024 >= min_size_kb]
         # Rate limit
-
+        from config import MAX_BATCH_SIZE
         if len(files) > MAX_BATCH_SIZE:
             raise ValueError(
                 f"Batch too large: {len(files)} files. "
@@ -357,6 +358,7 @@ class FileAgent:
     # Read file content (for RAG)
     # ================================================
     def read_text_file(self, file_path) -> str:
+        """بقرأ محتوى ملف نصي — بتستخدمه الـ RAG Engine"""
         path = self.sandbox.validate(file_path, "read")
 
         if not path.exists():
@@ -404,6 +406,96 @@ class FileAgent:
         self._log("overwrite", path)
         print(f"[+] Overwritten: {path}")
         return path
+    # ================================================
+    # Convert PDF to DOCX
+    # ================================================
+    def convert_pdf_to_docx(self, pdf_path, output_path=None) -> Path:
+        import fitz
+        from docx import Document as DocxDocument
+        from docx.shared import Pt, Inches
+
+        pdf = self.sandbox.validate(pdf_path, "convert pdf (source)")
+        if not pdf.exists():
+            raise FileNotFoundError(f"PDF not found: {pdf}")
+        if pdf.suffix.lower() != ".pdf":
+            raise ValueError(f"Not a PDF file: {pdf.name}")
+
+        if output_path:
+            docx_path = self.sandbox.validate(output_path, "convert pdf (destination)")
+        else:
+            docx_path = pdf.parent / (pdf.stem + ".docx")
+            docx_path = self.sandbox.validate(docx_path, "convert pdf (destination)")
+
+        doc_pdf = fitz.open(str(pdf))
+        doc_word = DocxDocument()
+        for section in doc_word.sections:
+            section.top_margin = Inches(1)
+            section.bottom_margin = Inches(1)
+            section.left_margin = Inches(1.2)
+            section.right_margin = Inches(1.2)
+
+        for page_num in range(len(doc_pdf)):
+            page = doc_pdf[page_num]
+            if page_num > 0:
+                doc_word.add_page_break()
+            blocks = page.get_text("dict")["blocks"]
+            for block in blocks:
+                if block.get("type") != 0:
+                    continue
+                for line in block.get("lines", []):
+                    line_text = ""
+                    is_bold = False
+                    font_size = 12.0
+                    for span in line.get("spans", []):
+                        text = span.get("text", "").strip()
+                        if not text:
+                            continue
+                        line_text += text + " "
+                        font_size = max(font_size, span.get("size", 12.0))
+                        if span.get("flags", 0) & 2**4:
+                            is_bold = True
+                    line_text = line_text.strip()
+                    if not line_text:
+                        continue
+                    if font_size >= 18 or (is_bold and font_size >= 15):
+                        doc_word.add_heading(line_text, level=1)
+                    elif font_size >= 14 or (is_bold and font_size >= 12):
+                        doc_word.add_heading(line_text, level=2)
+                    else:
+                        para = doc_word.add_paragraph()
+                        run = para.add_run(line_text)
+                        run.font.size = Pt(11)
+                        if is_bold:
+                            run.bold = True
+
+        doc_pdf.close()
+        doc_word.save(str(docx_path))
+        self.undo_manager.record_create(docx_path)
+        self._log("convert_pdf", pdf, docx_path)
+        print(f"[+] Converted: {pdf.name} -> {docx_path.name}")
+        return docx_path
+
+    # ================================================
+    # Preview file content
+    # ================================================
+    def preview_file(self, file_path, max_chars: int = 2000) -> dict:
+            from rag.reader import FileReader
+            path = self.sandbox.validate(file_path, "preview")
+            if not path.exists():
+                raise FileNotFoundError(f"File not found: {path}")
+            reader = FileReader()
+            result = reader.read(path)
+            if not result["success"]:
+                raise ValueError(result["error"])
+            content = result["text"]
+            truncated = len(content) > max_chars
+            return {
+                "path": str(path),
+                "name": path.name,
+                "content": content[:max_chars],
+                "truncated": truncated,
+                "total_chars": len(content),
+            }
     # ================================================
     # Internal log
     # ================================================

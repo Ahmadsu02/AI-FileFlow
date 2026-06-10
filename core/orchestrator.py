@@ -180,9 +180,44 @@ AVAILABLE TOOLS (used in both modes)
     - "rename all files based on their content" → use batch smart_rename with multi_step plan
     NOTE: Only works on supported file types: .pdf, .docx, .txt, .md
 
-15. unknown
+15. convert_pdf
+    params: { "path": "<pdf file path>", "output_path": "<optional: destination .docx path>" }
+    returns: { "path": "<created docx path>", "original": "<pdf name>", "output": "<docx name>" }
+    Use this when the user wants to convert a PDF file to a Word document (.docx).
+    Examples:
+    - "convert report.pdf to Word" → convert_pdf
+    - "turn this PDF into a docx" → convert_pdf
+    - "convert all PDFs to Word" → use multi_step: find_files_advanced then loop convert_pdf
+    NOTE: Output is saved next to the PDF with .docx extension unless output_path is given.
+
+16. preview_file
+    params: { "path": "<file path>" }
+    returns: { "path": "<file path>", "content": "<text content>", "name": "<filename>" }
+    Use this when the user wants to see/read/view the content of a file.
+    Examples:
+    - "show me the content of report.txt"
+    - "what's inside notes.md"
+    - "read invoice.txt"
+    Supported types: .txt, .md, .pdf, .docx
+
+17. unknown
     params: {}
     Use this when you cannot understand the request.
+================================================================
+STEP REFERENCE SYNTAX
+================================================================
+- "$name.field"      : reference a single field from a previous step result
+                       e.g. "$found.path", "$backup_dir.path"
+- "$name.field[N]"   : reference item N (0-based) from a list field
+                       e.g. "$found.files[0]" → first file found by find_files_advanced
+                       e.g. "$found.files[1]" → second file
+
+When converting a SINGLE specific PDF that the user names:
+  → use convert_pdf directly with the literal path.
+
+When the user says "find file X and convert it":
+  → Step 1: find_files_advanced with name_contains="X", store_as="found"
+  → Step 2: convert_pdf with path="$found.files[0]"
 ================================================================
 EXAMPLES OF MULTI-STEP PLANS
 ================================================================

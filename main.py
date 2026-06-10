@@ -38,7 +38,7 @@ def check_dependencies():
 
 
 def check_env():
-    """Check .env file and API key exist."""
+    """Check ..env file and API key exist."""
     from dotenv import load_dotenv
     import os
 
@@ -47,7 +47,7 @@ def check_env():
 
     if not api_key:
         print("\n❌ ANTHROPIC_API_KEY not found!")
-        print("   Create a .env file in the project root:")
+        print("   Create a ..env file in the project root:")
         print("   ANTHROPIC_API_KEY=your-key-here")
         sys.exit(1)
 

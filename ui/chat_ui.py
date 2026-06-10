@@ -1,10 +1,6 @@
 """
-ui/chat_ui.py - Main UI for AI-FileFlow
-Professional chat interface for file management using Claude API.
-
-Now supports:
-- Single-action commands (existing behavior)
-- Multi-step plans with reference resolution and per-step confirmation
+ui/chat_ui.py - AI-FileFlow UI
+Redesigned with intro page, animations, glowing effects, file tree sidebar, quick actions.
 """
 
 import streamlit as st
@@ -12,7 +8,7 @@ import sys
 from pathlib import Path
 import logging
 logging.getLogger("transformers").setLevel(logging.ERROR)
-# Add project root to path
+
 sys.path.append(str(Path(__file__).parent.parent))
 
 from config import (
@@ -28,7 +24,7 @@ from rag.indexer import Indexer
 from rag.retriever import Retriever
 
 # ============================================================
-# Page config - must be first Streamlit call
+# Page config
 # ============================================================
 st.set_page_config(
     page_title=APP_NAME,
@@ -38,63 +34,195 @@ st.set_page_config(
 )
 
 # ============================================================
-# Custom CSS - professional dark theme
+# CSS + Animations
 # ============================================================
 st.markdown("""
 <style>
-    .stApp { background-color: #0f1117; color: #ffffff; }
-    [data-testid="stSidebar"] { background-color: #1a1d2e; border-right: 1px solid #2d2f3e; }
-    [data-testid="stChatMessage"] {
-        background-color: #1e2130; border-radius: 12px; padding: 12px;
-        margin-bottom: 8px; border: 1px solid #2d2f3e;
-    }
-    [data-testid="stChatInput"] {
-        background-color: #1e2130; border: 1px solid #4a4f6e;
-        border-radius: 12px; color: white;
-    }
-    .stButton > button {
-        background-color: #4f46e5; color: white; border: none;
-        border-radius: 8px; padding: 8px 16px; font-weight: 600;
-        transition: background 0.2s;
-    }
-    .stButton > button:hover { background-color: #6366f1; }
-    .stSuccess { border-radius: 8px; }
-    .stError   { border-radius: 8px; }
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
 
-    .file-card {
-        background: #1e2130; border: 1px solid #2d2f3e; border-radius: 10px;
-        padding: 10px 14px; margin: 4px 0; font-size: 13px;
-    }
-    .log-entry {
-        background: #12151f; border-left: 3px solid #4f46e5;
-        padding: 6px 10px; margin: 3px 0; border-radius: 0 6px 6px 0;
-        font-size: 12px; font-family: monospace;
-    }
-    .plan-step {
-        background: #1a1d2e; border: 1px solid #2d2f3e; border-radius: 8px;
-        padding: 10px 14px; margin: 6px 0; font-size: 13px;
-    }
-    .plan-step-done    { border-left: 3px solid #10b981; }
-    .plan-step-pending { border-left: 3px solid #f59e0b; }
-    .plan-step-future  { border-left: 3px solid #4b5563; opacity: 0.7; }
+html, body, .stApp { background-color: #080c14 !important; color: #e2e8f0; font-family: 'Inter', sans-serif; }
+[data-testid="stSidebar"] { background: #0d1117 !important; border-right: 1px solid #1e2a3a !important; }
+::-webkit-scrollbar { width: 6px; }
+::-webkit-scrollbar-track { background: #0d1117; }
+::-webkit-scrollbar-thumb { background: #2d3a4a; border-radius: 3px; }
 
-    .main-header { font-size: 28px; font-weight: 700; color: #818cf8; margin-bottom: 0; }
-    .sub-header  { font-size: 13px; color: #6b7280; margin-top: 0; }
+#particles-canvas {
+    position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+    pointer-events: none; z-index: 0; opacity: 0.4;
+}
 
-    .badge-green { background: #065f46; color: #6ee7b7; padding: 2px 10px;
-                   border-radius: 20px; font-size: 12px; font-weight: 600; }
-    .badge-red   { background: #7f1d1d; color: #fca5a5; padding: 2px 10px;
-                   border-radius: 20px; font-size: 12px; font-weight: 600; }
+.intro-wrapper {
+    position: relative; z-index: 1;
+    min-height: 90vh; display: flex; align-items: center;
+    justify-content: center; flex-direction: column;
+    gap: 40px; padding: 40px 20px;
+}
+.intro-logo {
+    font-size: 72px;
+    filter: drop-shadow(0 0 30px #6366f1aa);
+    animation: pulse-glow 3s ease-in-out infinite;
+}
+@keyframes pulse-glow {
+    0%, 100% { filter: drop-shadow(0 0 20px #6366f1aa); }
+    50%       { filter: drop-shadow(0 0 50px #818cf8cc); }
+}
+.intro-title {
+    font-size: 56px; font-weight: 700; text-align: center;
+    background: linear-gradient(135deg, #818cf8, #a78bfa, #60a5fa);
+    -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+    background-clip: text;
+    animation: fade-in-up 0.8s ease both;
+}
+.intro-subtitle {
+    font-size: 18px; color: #64748b; text-align: center;
+    animation: fade-in-up 0.8s 0.2s ease both;
+}
+@keyframes fade-in-up {
+    from { opacity: 0; transform: translateY(20px); }
+    to   { opacity: 1; transform: translateY(0); }
+}
+
+.bubbles-row {
+    display: flex; flex-wrap: wrap; gap: 12px;
+    justify-content: center; max-width: 720px;
+    animation: fade-in-up 0.8s 0.4s ease both;
+}
+.bubble {
+    background: #0d1f35; border: 1px solid #1e3a5f;
+    border-radius: 24px; padding: 10px 20px;
+    font-size: 13px; color: #93c5fd;
+    white-space: nowrap; transition: all 0.25s ease;
+}
+.bubble:hover {
+    background: #1e3a5f; border-color: #60a5fa;
+    box-shadow: 0 0 18px #3b82f640; transform: translateY(-2px);
+}
+
+.chat-header {
+    display: flex; align-items: center; gap: 12px;
+    padding: 16px 0 8px 0; border-bottom: 1px solid #1e2a3a; margin-bottom: 16px;
+}
+.chat-title {
+    font-size: 22px; font-weight: 700;
+    background: linear-gradient(135deg, #818cf8, #60a5fa);
+    -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text;
+}
+.chat-badge     { background:#0f2a1f; color:#34d399; border:1px solid #064e3b; border-radius:20px; padding:3px 10px; font-size:11px; font-weight:600; }
+.chat-badge-off { background:#2a0f0f; color:#f87171; border:1px solid #7f1d1d; border-radius:20px; padding:3px 10px; font-size:11px; font-weight:600; }
+
+[data-testid="stChatMessage"] {
+    background: #0d1520 !important; border: 1px solid #1e2a3a !important;
+    border-radius: 16px !important; padding: 14px 18px !important;
+    margin-bottom: 10px !important; animation: msg-in 0.3s ease;
+    box-shadow: 0 2px 12px #00000030;
+}
+@keyframes msg-in {
+    from { opacity: 0; transform: translateY(8px); }
+    to   { opacity: 1; transform: translateY(0); }
+}
+
+[data-testid="stChatInput"] textarea {
+    background: #0d1520 !important; border: 1px solid #2d3a4a !important;
+    border-radius: 14px !important; color: #e2e8f0 !important;
+    transition: border-color 0.3s, box-shadow 0.3s !important;
+}
+[data-testid="stChatInput"] textarea:focus {
+    border-color: #6366f1 !important;
+    box-shadow: 0 0 0 3px #6366f120, 0 0 20px #6366f130 !important;
+}
+
+.plan-step { background:#0d1520; border:1px solid #1e2a3a; border-radius:10px; padding:10px 14px; margin:5px 0; font-size:13px; }
+.plan-step-done    { border-left:3px solid #10b981; }
+.plan-step-pending { border-left:3px solid #f59e0b; }
+.plan-step-future  { border-left:3px solid #334155; opacity:0.6; }
+
+.stButton > button {
+    background: #0d1a2a !important; color: #94a3b8 !important;
+    border: 1px solid #1e2a3a !important; border-radius: 10px !important;
+    font-size: 12px !important; font-weight: 500 !important;
+    transition: all 0.2s ease !important;
+}
+.stButton > button:hover {
+    background: #1e2a3a !important; color: #e2e8f0 !important;
+    border-color: #6366f1 !important; box-shadow: 0 0 12px #6366f130 !important;
+}
+.stButton > button[kind="primary"] {
+    background: linear-gradient(135deg, #4f46e5, #6366f1) !important;
+    color: white !important; border-color: #6366f1 !important;
+    box-shadow: 0 0 20px #6366f150 !important;
+}
+
+.sidebar-title { font-size:11px; font-weight:600; letter-spacing:0.08em; color:#475569; text-transform:uppercase; margin:16px 0 8px 0; }
+.file-tree-item {
+    display:flex; align-items:center; gap:6px; padding:4px 8px; border-radius:8px;
+    font-size:12px; font-family:'JetBrains Mono',monospace; color:#94a3b8; transition:background 0.15s;
+}
+.file-tree-item:hover { background:#0d1a2a; color:#e2e8f0; }
+.ft-folder { color:#a78bfa; } .ft-pdf { color:#f87171; }
+.ft-docx   { color:#60a5fa; } .ft-txt  { color:#86efac; } .ft-other { color:#64748b; }
+
+.log-entry {
+    background:#0a0f1a; border-left:2px solid #4f46e5; padding:5px 10px; margin:3px 0;
+    border-radius:0 6px 6px 0; font-size:11px; font-family:'JetBrains Mono',monospace; color:#94a3b8;
+}
+.badge-on  { background:#0f2a1f; color:#34d399; border:1px solid #064e3b; border-radius:20px; padding:3px 12px; font-size:12px; font-weight:600; }
+.badge-off { background:#2a0f0f; color:#f87171; border:1px solid #7f1d1d; border-radius:20px; padding:3px 12px; font-size:12px; font-weight:600; }
+
+.welcome-empty { text-align:center; padding:60px 20px; color:#475569; animation:fade-in-up 0.6s ease; }
+.welcome-empty h3 { color:#818cf8; font-size:20px; margin-bottom:8px; }
+.welcome-empty p  { font-size:14px; margin:4px 0; }
 </style>
+
+<canvas id="particles-canvas"></canvas>
+<script>
+(function() {
+    const canvas = document.getElementById('particles-canvas');
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    let W = window.innerWidth, H = window.innerHeight;
+    canvas.width = W; canvas.height = H;
+    window.addEventListener('resize', () => { W = canvas.width = window.innerWidth; H = canvas.height = window.innerHeight; });
+    const pts = Array.from({length:55}, () => ({
+        x:Math.random()*W, y:Math.random()*H,
+        vx:(Math.random()-0.5)*0.4, vy:(Math.random()-0.5)*0.4,
+        r:Math.random()*1.5+0.5
+    }));
+    function draw() {
+        ctx.clearRect(0,0,W,H);
+        pts.forEach(p => {
+            p.x+=p.vx; p.y+=p.vy;
+            if(p.x<0||p.x>W) p.vx*=-1;
+            if(p.y<0||p.y>H) p.vy*=-1;
+            ctx.beginPath(); ctx.arc(p.x,p.y,p.r,0,Math.PI*2);
+            ctx.fillStyle='#6366f1'; ctx.fill();
+        });
+        pts.forEach((a,i) => pts.slice(i+1).forEach(b => {
+            const d=Math.hypot(a.x-b.x,a.y-b.y);
+            if(d<120){
+                ctx.beginPath(); ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y);
+                ctx.strokeStyle=`rgba(99,102,241,${0.15*(1-d/120)})`; ctx.lineWidth=0.5; ctx.stroke();
+            }
+        }));
+        requestAnimationFrame(draw);
+    }
+    draw();
+})();
+</script>
 """, unsafe_allow_html=True)
 
 
 # ============================================================
-# Initialize session state
+# Session state
 # ============================================================
 def init_session():
-    if "messages" not in st.session_state:
-        st.session_state.messages = []
+    defaults = {
+        "page": "intro", "messages": [], "pending_delete": None,
+        "pending_batch": None, "op_log": [], "active_plan": None,
+        "index_ready": False, "retriever": None, "quick_prompt": None,
+    }
+    for k, v in defaults.items():
+        if k not in st.session_state:
+            st.session_state[k] = v
     if "sandbox" not in st.session_state:
         ensure_sandbox_exists()
         st.session_state.sandbox = Sandbox()
@@ -104,695 +232,479 @@ def init_session():
         st.session_state.orchestrator = Orchestrator(DEFAULT_SANDBOX)
     if "indexer" not in st.session_state:
         st.session_state.indexer = Indexer()
-    if "retriever" not in st.session_state:
-        st.session_state.retriever = None
-    if "index_ready" not in st.session_state:
-        st.session_state.index_ready = False
-    if "pending_delete" not in st.session_state:
-        st.session_state.pending_delete = None
-    if "op_log" not in st.session_state:
-        st.session_state.op_log = []
-    if "pending_batch" not in st.session_state:
-        st.session_state.pending_batch = None
     if "undo_manager" not in st.session_state:
         st.session_state.undo_manager = st.session_state.file_agent.undo_manager
-    # --- multi-step plan state ---
     if "plan_executor" not in st.session_state:
         st.session_state.plan_executor = PlanExecutor(
             file_agent=st.session_state.file_agent,
             retriever_provider=lambda: st.session_state.retriever,
         )
-    if "active_plan" not in st.session_state:
-        st.session_state.active_plan = None
 
 
 # ============================================================
-# Log operations
+# Intro page
 # ============================================================
-def log_operation(op: str, source: str, dest: str = None):
-    entry = f"[{op.upper()}] {Path(source).name if source else '-'}"
-    if dest:
-        entry += f" -> {Path(dest).name}"
-    st.session_state.op_log.append(entry)
-
-
-# ============================================================
-# Format a single step for display
-# ============================================================
-def format_step(step: dict, status: str = "future") -> str:
-    icon = {"done": "✅", "pending": "⏸️", "future": "⬜"}.get(status, "⬜")
-    css_class = f"plan-step plan-step-{status}"
-    tool = step.get("tool", "?")
-    params = step.get("params", {})
-    confirm = " 🔒" if step.get("requires_confirmation") else ""
-    params_str = ", ".join(f"{k}={v}" for k, v in params.items())
-    if len(params_str) > 80:
-        params_str = params_str[:77] + "..."
-    return (
-        f"<div class='{css_class}'>"
-        f"{icon} <b>{tool}</b>{confirm}<br>"
-        f"<span style='color:#6b7280; font-size:12px; font-family:monospace'>{params_str}</span>"
-        f"</div>"
+def render_intro():
+    bubbles = [
+        "📂 List my files", "🔍 Find invoice file", "📄 Convert PDF to Word",
+        "✏️ Smart rename files", "🗑️ Delete old TXTs",
+        "📁 Create backup folder", "🔎 Search file content", "↩️ Undo last action",
+    ]
+    st.markdown(
+        f"<div class='intro-wrapper'>"
+        f"<div class='intro-logo'>🗂️</div>"
+        f"<div><div class='intro-title'>{APP_NAME}</div>"
+        f"<div class='intro-subtitle'>AI-powered file manager &nbsp;·&nbsp; Powered by Claude</div></div>"
+        f"<div class='bubbles-row'>{''.join(f'<div class=bubble>{b}</div>' for b in bubbles)}</div>"
+        f"</div>",
+        unsafe_allow_html=True
     )
+    col1, col2, col3 = st.columns([2, 1, 2])
+    with col2:
+        if st.button("🚀  Get Started", use_container_width=True, type="primary"):
+            st.session_state.page = "chat"
+            st.rerun()
 
 
 # ============================================================
-# Render the plan with statuses
+# File tree in sidebar
 # ============================================================
-def render_plan_state(plan_steps: list, completed_count: int = 0,
-                      pending_index: int = None) -> str:
-    lines = ["**📋 Plan:**"]
-    for i, step in enumerate(plan_steps):
-        if i < completed_count:
-            status = "done"
-        elif i == pending_index:
-            status = "pending"
-        else:
-            status = "future"
-        lines.append(format_step(step, status))
-    return "\n".join(lines)
-
-
-# ============================================================
-# Format the final result of a single tool for chat display
-# ============================================================
-def format_tool_result(tool: str, output: dict) -> str:
-    if tool == "list_folder":
-        items = output.get("items", [])
-        if not items:
-            return "📂 Empty folder."
-        names = "\n".join(f"  - {Path(p).name}" for p in items[:20])
-        more = f"\n  ... and {len(items)-20} more" if len(items) > 20 else ""
-        return f"📂 **{output.get('count', len(items))} item(s):**\n{names}{more}"
-
-    if tool == "move_file":
-        return f"✅ Moved to `{output.get('path')}`"
-
-    if tool == "copy_file":
-        return f"✅ Copied to `{output.get('path')}`"
-
-    if tool == "delete_file":
-        return f"🗑️ Deleted: `{output.get('path')}`"
-
-    if tool == "rename_file":
-        return f"✅ Renamed to `{Path(output.get('path', '')).name}`"
-
-    if tool == "create_folder":
-        return f"✅ Folder created: `{output.get('path')}`"
-
-    if tool == "get_file_info":
-        return (
-            f"📄 **{output.get('name')}**\n"
-            f"- Size: `{output.get('size_kb')} KB`\n"
-            f"- Type: `{output.get('extension')}`\n"
-            f"- Location: `{output.get('parent')}`"
-        )
-
-    if tool == "search_content":
-        sources = ", ".join(f"`{s}`" for s in output.get("sources", [])) or "—"
-        return (
-            f"🔍 **Answer:** {output.get('answer', '')}\n\n"
-            f"📎 **Sources:** {sources}\n"
-            f"📊 Chunks used: {output.get('chunks_used', 0)}"
-        )
-    if tool == "create_file":
-        return f"✅ File created: `{output.get('path')}`"
-
-    if tool == "append_to_file":
-        return f"✅ Content appended to: `{Path(output.get('path', '')).name}`"
-
-    if tool == "overwrite_file":
-        return f"✅ File overwritten: `{Path(output.get('path', '')).name}`"
-
-    if tool == "batch_operation":
-        files = output.get("files", [])
-        count = output.get("count", 0)
-        message = output.get("message", "")
-        if not files:
-            return f"📂 {message}"
-        names = "\n".join(f"  - {Path(p).name}" for p in files[:10])
-        more = f"\n  ... and {len(files) - 10} more" if len(files) > 10 else ""
-        return f"✅ **{message}**\n{names}{more}"
-    if tool == "find_files_advanced":
-        files = output.get("files", [])
-        count = output.get("count", 0)
-        message = output.get("message", "")
-        if not files:
-            return f"🔍 No files found matching your criteria."
-        names = "\n".join(f"  - {Path(p).name}" for p in files[:15])
-        more = f"\n  ... and {len(files) - 15} more" if len(files) > 15 else ""
-        return f"🔍 **{message}**\n{names}{more}"
-    if tool == "smart_rename":
-        return (
-            f"✅ Smart renamed:\n"
-            f"- **Before:** `{output.get('old_name')}`\n"
-            f"- **After:** `{output.get('new_name')}`\n"
-            f"- **Suggested by:** {output.get('suggested_by')}"
-        )
-    return f"✅ {tool} completed."
-
-
-
-# ============================================================
-# Format the whole plan result
-# ============================================================
-def format_plan_result(plan_steps: list, plan_state: dict) -> str:
-    parts = []
-    completed = len(plan_state.get("results", []))
-    pending = plan_state.get("pending_step_index")
-
-    parts.append(render_plan_state(plan_steps, completed, pending))
-
-    if plan_state.get("results"):
-        parts.append("\n**Results:**\n")
-        for r in plan_state["results"]:
-            tool = r["tool"]
-            output = r["output"] if isinstance(r["output"], dict) else {}
-            parts.append(format_tool_result(tool, output))
-            parts.append("")
-
-    if plan_state["status"] == "needs_confirmation":
-        parts.append(
-            "\n⚠️ **Confirmation needed for next step.** "
-            "Use the buttons below to continue."
-        )
-    elif plan_state["status"] == "failed":
-        parts.append(f"\n❌ **Plan failed:** {plan_state.get('error', 'unknown error')}")
-    else:
-        parts.append("\n🎉 **Plan completed.**")
-
-    return "\n".join(parts)
-# ============================================================
-# Run a plan or a single action
-# ============================================================
-def execute_action(action_result: dict) -> str:
-    agent = st.session_state.file_agent
-    action = action_result.get("action", "unknown")
-    params = action_result.get("params", {})
-    message = action_result.get("message", "")
-
-    # ----- Multi-step plan -----
-    if action == "multi_step":
-        steps = action_result["steps"]
-        st.session_state.active_plan = {
-            "steps": steps,
-            "paused_state": None,
-        }
-        plan_state = st.session_state.plan_executor.run_plan(
-            steps=steps,
-            start_index=0,
-            context={},
-            log_fn=log_operation,
-        )
-        # Store for visualization
-        st.session_state._last_plan_results = plan_state.get("results", [])
-        if plan_state["status"] == "needs_confirmation":
-            st.session_state.active_plan["paused_state"] = plan_state
-        else:
-            st.session_state.active_plan = None
-
-        # Show before/after visualization for completed steps
-        if plan_state["status"] == "completed":
-            for r in plan_state.get("results", []):
-                if "before_items" in r and "after_items" in r:
-                    from ui.visualizer import render_before_after
-                    render_before_after(
-                        r["before_items"],
-                        r["after_items"],
-                        Path(str(DEFAULT_SANDBOX)).name
-                    )
-
-        return format_plan_result(steps, plan_state)
-
-    # ----- Single actions -----
+def render_file_tree_sidebar():
+    ext_map = {".pdf":("📕","ft-pdf"), ".docx":("📘","ft-docx"),
+               ".txt":("📄","ft-txt"), ".md":("📄","ft-txt")}
     try:
-        if action == "list_folder":
-            path = params.get("path", str(DEFAULT_SANDBOX))
-            items = agent.list_folder(path)
-            if not items:
-                return f"📂 **{Path(path).name}** is empty."
-            file_list = "\n".join(
-                f"{'📁' if i.is_dir() else '📄'} {i.name}" for i in items
-            )
-            return f"📂 **Contents of {Path(path).name}:**\n\n{file_list}"
-
-        elif action == "move_file":
-            dst = agent.move_file(params["source"], params["destination"])
-            log_operation("move", params["source"], str(dst))
-            return f"✅ Moved **{Path(params['source']).name}** -> `{dst}`"
-
-        elif action == "copy_file":
-            dst = agent.copy_file(params["source"], params["destination"])
-            log_operation("copy", params["source"], str(dst))
-            return f"✅ Copied **{Path(params['source']).name}** -> `{dst}`"
-
-        elif action == "delete_file":
-            path = params.get("path", "")
-            st.session_state.pending_delete = path
-            return (
-                f"⚠️ **Confirm Delete:** Are you sure you want to delete "
-                f"`{Path(path).name}`?\n\nUse the confirmation buttons below."
-            )
-
-        elif action == "rename_file":
-            new_path = agent.rename_file(params["path"], params["new_name"])
-            log_operation("rename", params["path"], str(new_path))
-            return f"✅ Renamed to **{new_path.name}**"
-
-        elif action == "create_folder":
-            folder = agent.create_folder(params["path"])
-            log_operation("create_folder", str(folder))
-            return f"✅ Folder created: **{folder.name}**"
-        elif action == "create_file":
-            file = agent.create_file(params["path"], params.get("content", ""))
-            log_operation("create_file", str(file))
-            return f"✅ File created: **{file.name}**"
-
-        elif action == "append_to_file":
-            file = agent.append_to_file(params["path"], params["content"])
-            log_operation("append", str(file))
-            return f"✅ Content appended to: **{Path(str(file)).name}**"
-
-        elif action == "overwrite_file":
-            file = agent.overwrite_file(params["path"], params["content"])
-            log_operation("overwrite", str(file))
-            return f"✅ File overwritten: **{Path(str(file)).name}**"
-
-        elif action == "batch_operation":
-            result = agent.batch_operation(
-                folder_path=params["folder_path"],
-                operation=params["operation"],
-                extension=params.get("extension"),
-                destination=params.get("destination"),
-                confirmed=params.get("operation") != "delete",
-            )
-            if result.get("needs_confirmation"):
-                st.session_state.pending_batch = {
-                    "params": params,
-                    "files": result["files"],
-                    "count": result["count"],
-                }
-                names = "\n".join(f"- {Path(p).name}" for p in result["files"][:10])
-                more = f"\n... and {result['count'] - 10} more" if result['count'] > 10 else ""
-                return (
-                    f"⚠️ **Confirm Batch Delete:** {result['count']} file(s) will be deleted:\n\n"
-                    f"{names}{more}\n\nUse the confirmation buttons below."
-                )
-            log_operation("batch_" + params["operation"], params["folder_path"])
-            return f"✅ {result['message']}"
-
-        elif action == "find_files_advanced":
-            files = agent.find_files_advanced(
-                folder_path=params.get("folder_path", str(DEFAULT_SANDBOX)),
-                extension=params.get("extension"),
-                min_size_kb=params.get("min_size_kb"),
-                max_size_kb=params.get("max_size_kb"),
-                modified_within_days=params.get("modified_within_days"),
-                name_contains=params.get("name_contains"),
-            )
-            if not files:
-                return "🔍 No files found matching your criteria."
-            names = "\n".join(f"{'📁' if Path(p).is_dir() else '📄'} {Path(p).name}" for p in files[:15])
-            more = f"\n... and {len(files) - 15} more" if len(files) > 15 else ""
-            return f"🔍 **Found {len(files)} file(s):**\n\n{names}{more}"
-        elif action == "smart_rename":
-            from rag.reader import FileReader
-            import anthropic
-            from config import ANTHROPIC_API_KEY, CLAUDE_MODEL
-
-            path = params.get("path", "")
-
-            # Read file content
-            try:
-                reader = FileReader()
-                result = reader.read(path)
-                content = result.get("text", "")
-            except Exception:
-                content = ""
-
-            # Ask Claude for a name
-            if content:
-                try:
-                    client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
-                    response = client.messages.create(
-                        model=CLAUDE_MODEL,
-                        max_tokens=50,
-                        messages=[{
-                            "role": "user",
-                            "content": (
-                                f"Based on this file content, suggest a short descriptive filename "
-                                f"(2-4 words max, no extension, use underscores between words, English only):\n\n"
-                                f"{content[:500]}\n\n"
-                                f"Reply with ONLY the filename, nothing else."
-                            )
-                        }]
-                    )
-                    suggested_name = response.content[0].text.strip()
-                except Exception:
-                    suggested_name = Path(path).stem
-            else:
-                suggested_name = Path(path).stem
-
-            # Rename
-            try:
-                new_path = agent.smart_rename(path, suggested_name)
-                log_operation("smart_rename", path, str(new_path))
-                return (
-                    f"✅ **Smart Rename Complete:**\n\n"
-                    f"- **Before:** `{Path(path).name}`\n"
-                    f"- **After:** `{new_path.name}`\n"
-                    f"- **Suggested by:** Claude AI"
-                )
-            except Exception as e:
-                return f"❌ Smart rename failed: {e}"
-
-        elif action == "get_file_info":
-            info = agent.get_file_info(params["path"])
-            return (
-                f"📄 **{info['name']}**\n\n"
-                f"- Size: `{info['size_kb']} KB`\n"
-                f"- Type: `{info['extension']}`\n"
-                f"- Location: `{info['parent']}`"
-            )
-
-        elif action == "search_content":
-            if not st.session_state.index_ready:
-                return "⚠️ No files indexed yet. Please index a folder first using the sidebar."
-            query = params.get("query", "")
-            result = st.session_state.retriever.ask(query)
-            sources = ", ".join(f"`{s}`" for s in result["sources"]) or "unknown"
-            return (
-                f"🔍 **Answer:**\n\n{result['answer']}\n\n"
-                f"📎 **Sources:** {sources}\n"
-                f"📊 Chunks used: {result['chunks_used']}"
-            )
-
-        elif action == "error":
-            return f"❌ **Error:** {message}"
-
+        items = sorted(DEFAULT_SANDBOX.iterdir(), key=lambda x: (x.is_file(), x.name.lower()))
+    except Exception:
+        return
+    lines = []
+    for item in items:
+        if item.name.startswith("."): continue
+        if item.is_dir():
+            lines.append(f"<div class='file-tree-item'><span class='ft-folder'>📁</span> {item.name}/</div>")
         else:
-            return f"🤔 {message or 'I could not understand that request. Please try again.'}"
+            icon, cls = ext_map.get(item.suffix.lower(), ("📎","ft-other"))
+            kb = round(item.stat().st_size/1024, 1)
+            lines.append(
+                f"<div class='file-tree-item'><span class='{cls}'>{icon}</span> {item.name}"
+                f"<span style='margin-left:auto;color:#334155;font-size:10px'>{kb}KB</span></div>"
+            )
+    st.markdown("".join(lines) or "<div style='font-size:11px;color:#334155'>Empty folder.</div>",
+                unsafe_allow_html=True)
 
-    except Exception as e:
-        return f"❌ **Error during {action}:** {str(e)}"
 
-
-# ============================================================
-# Sidebar
-# ============================================================
 # ============================================================
 # Sidebar
 # ============================================================
 def render_sidebar():
     with st.sidebar:
-        # Header
-        st.markdown(f"""
-        <div style='text-align:center; padding: 10px 0'>
-            <span style='font-size:40px'>🗂️</span>
-            <h2 style='color:#818cf8; margin:0'>{APP_NAME}</h2>
-            <p style='color:#6b7280; font-size:12px'>v{VERSION}</p>
-        </div>
-        """, unsafe_allow_html=True)
+        st.markdown(
+            f"<div style='text-align:center;padding:16px 0 8px 0'>"
+            f"<span style='font-size:36px;filter:drop-shadow(0 0 12px #6366f1aa)'>🗂️</span>"
+            f"<div style='font-size:16px;font-weight:700;color:#818cf8;margin-top:4px'>{APP_NAME}</div>"
+            f"<div style='font-size:11px;color:#334155'>v{VERSION}</div></div>",
+            unsafe_allow_html=True
+        )
+        if st.session_state.page == "chat":
+            if st.button("← Home", use_container_width=True):
+                st.session_state.page = "intro"; st.rerun()
 
         st.divider()
 
-        # Sandbox path
-        st.markdown("#### 📁 Sandbox Folder")
-        st.code(str(DEFAULT_SANDBOX), language=None)
+        st.markdown("<div class='sidebar-title'>📁 Sandbox Files</div>", unsafe_allow_html=True)
+        st.markdown(f"<div style='font-size:10px;color:#334155;margin-bottom:6px;word-break:break-all'>{DEFAULT_SANDBOX}</div>", unsafe_allow_html=True)
+        render_file_tree_sidebar()
+        if st.button("🔄 Refresh tree", use_container_width=True): st.rerun()
 
         st.divider()
 
-        # RAG indexing
-        st.markdown("#### 🔍 Index Files for RAG")
-        if st.button("📂 Index Sandbox Folder", use_container_width=True):
-            with st.spinner("Reading and indexing files..."):
+        st.markdown("<div class='sidebar-title'>🔍 RAG Index</div>", unsafe_allow_html=True)
+        if st.button("⚡ Index Files", use_container_width=True):
+            with st.spinner("Indexing..."):
                 try:
                     reader = FileReader()
                     results = reader.read_folder(DEFAULT_SANDBOX)
                     successful = [r for r in results if r["success"]]
                     if not successful:
-                        st.warning("No supported files found in sandbox.")
+                        st.warning("No supported files found.")
                     else:
-                        indexer = st.session_state.indexer
-                        indexer.index_documents(results)
-                        indexer.build_index()
-                        indexer.save()
-                        retriever = Retriever(indexer)
-                        st.session_state.retriever = retriever
+                        idx = st.session_state.indexer
+                        idx.index_documents(results); idx.build_index(); idx.save()
+                        st.session_state.retriever = Retriever(idx)
                         st.session_state.index_ready = True
-                        st.success(f"✅ Indexed {len(successful)} files!")
+                        st.success(f"✅ {len(successful)} files indexed!")
                 except Exception as e:
-                    st.error(f"Indexing failed: {e}")
+                    st.error(f"Failed: {e}")
 
         if st.session_state.index_ready:
             stats = st.session_state.indexer.get_stats()
-            st.markdown(f"""
-            <span class='badge-green'>● Index Ready</span>
-            <p style='font-size:12px; color:#6b7280; margin-top:6px'>
-            {stats['total_chunks']} chunks · {stats['total_documents']} files
-            </p>
-            """, unsafe_allow_html=True)
+            st.markdown(f"<span class='badge-on'>● Index Ready</span>"
+                        f"<div style='font-size:11px;color:#475569;margin-top:4px'>"
+                        f"{stats['total_chunks']} chunks · {stats['total_documents']} files</div>",
+                        unsafe_allow_html=True)
         else:
-            st.markdown("<span class='badge-red'>● Not Indexed</span>", unsafe_allow_html=True)
+            st.markdown("<span class='badge-off'>● Not Indexed</span>", unsafe_allow_html=True)
 
         st.divider()
 
-        # Supported types
-        st.markdown("#### 📋 Supported Types")
-        st.markdown(" ".join(f"`{ext}`" for ext in SUPPORTED_EXTENSIONS))
-
-        st.divider()
-
-        # Operation log
-        st.markdown("#### 🕓 Operation Log")
+        st.markdown("<div class='sidebar-title'>🕓 Recent Operations</div>", unsafe_allow_html=True)
         if st.session_state.op_log:
-            for entry in reversed(st.session_state.op_log[-8:]):
-                st.markdown(f"<div class='log-entry'>{entry}</div>", unsafe_allow_html=True)
+            for e in reversed(st.session_state.op_log[-6:]):
+                st.markdown(f"<div class='log-entry'>{e}</div>", unsafe_allow_html=True)
         else:
-            st.markdown(
-                "<p style='color:#6b7280; font-size:12px'>No operations yet.</p>",
-                unsafe_allow_html=True
-            )
+            st.markdown("<div style='font-size:11px;color:#334155'>No operations yet.</div>", unsafe_allow_html=True)
 
         st.divider()
 
-        # Operation history (undo)
-        st.markdown("#### ↩️ Operation History")
+        st.markdown("<div class='sidebar-title'>↩️ Undo History</div>", unsafe_allow_html=True)
         history = st.session_state.undo_manager.get_history()
-
         if not history:
-            st.markdown(
-                "<p style='color:#6b7280; font-size:12px'>No operations yet.</p>",
-                unsafe_allow_html=True
-            )
+            st.markdown("<div style='font-size:11px;color:#334155'>Nothing to undo.</div>", unsafe_allow_html=True)
         else:
+            icons = {"rename":"✏️","move":"🔀","copy":"📋","create":"📄","delete":"🗑️"}
             for record in history:
-                icons = {
-                    "rename": "✏️", "move": "🔀", "copy": "📋",
-                    "create": "📄", "delete": "🗑️",
-                }
                 icon = icons.get(record["operation"], "⚡")
-                col1, col2 = st.columns([3, 1])
-                with col1:
-                    st.markdown(
-                        f"<div style='background:#12151f; border-left:3px solid #4f46e5; "
-                        f"padding:4px 8px; border-radius:0 6px 6px 0; font-size:11px; "
-                        f"font-family:monospace; color:#e5e7eb'>"
-                        f"{icon} {record['description']}<br>"
-                        f"<span style='color:#6b7280'>{record['timestamp']}</span>"
-                        f"</div>",
-                        unsafe_allow_html=True
-                    )
-                with col2:
-                    if st.button("↩️", key=f"undo_{record['id']}", help="Undo this operation"):
-                        result = st.session_state.undo_manager.undo(record["id"])
-                        if result["success"]:
-                            # Reload indexer from disk to sync UI with new index
-                            try:
-                                from rag.indexer import Indexer as _Indexer
-                                from rag.retriever import Retriever as _Retriever
-                                from config import FAISS_INDEX_PATH
-                                new_indexer = _Indexer()
-                                if new_indexer.load(FAISS_INDEX_PATH):
-                                    st.session_state.indexer = new_indexer
-                                    st.session_state.retriever = _Retriever(new_indexer)
-                                    st.session_state.index_ready = True
-                            except Exception:
-                                pass
-                            st.session_state.messages.append({
-                                "role": "assistant",
-                                "content": f"↩️ **Undo successful:** {result['message']}"
-                            })
-                        else:
-                            st.session_state.messages.append({
-                                "role": "assistant",
-                                "content": f"❌ **Undo failed:** {result['message']}"
-                            })
+                c1, c2 = st.columns([3, 1])
+                with c1:
+                    st.markdown(f"<div class='log-entry'>{icon} {record['description']}<br>"
+                                f"<span style='color:#334155'>{record['timestamp']}</span></div>",
+                                unsafe_allow_html=True)
+                with c2:
+                    if st.button("↩️", key=f"undo_{record['id']}"):
+                        res = st.session_state.undo_manager.undo(record["id"])
+                        msg = f"↩️ **Undo:** {res['message']}" if res["success"] else f"❌ {res['message']}"
+                        st.session_state.messages.append({"role":"assistant","content":msg})
                         st.rerun()
+            if st.button("🗑️ Clear History", use_container_width=True):
+                st.session_state.undo_manager.clear_history(); st.rerun()
 
-            if st.button("🗑️ Clear History", key="clear_undo_history", use_container_width=True):
-                st.session_state.undo_manager.clear_history()
+        st.divider()
+
+        if st.session_state.page == "chat":
+            if st.button("🗑️ Clear Chat", use_container_width=True):
+                st.session_state.messages = []
+                st.session_state.orchestrator.reset()
+                st.session_state.active_plan = None
+                st.session_state.pending_delete = None
+                st.session_state.pending_batch = None
                 st.rerun()
 
-        st.divider()
 
-        # Clear chat
-        if st.button("🗑️ Clear Chat", use_container_width=True):
-            st.session_state.messages = []
-            st.session_state.orchestrator.reset()
-            st.session_state.active_plan = None
-            st.session_state.pending_delete = None
-            st.session_state.pending_batch = None
-            st.rerun()
 # ============================================================
-# Plan confirmation handler (multi-step)
+# Format helpers
 # ============================================================
-def handle_plan_confirmation():
-    plan = st.session_state.active_plan
-    if not plan or not plan.get("paused_state"):
-        return
+def log_operation(op, source, dest=None):
+    entry = f"[{op.upper()}] {Path(source).name if source else '-'}"
+    if dest: entry += f" → {Path(dest).name}"
+    st.session_state.op_log.append(entry)
 
-    paused_state = plan["paused_state"]
-    pending_step = paused_state["pending_step"]
-    tool = pending_step.get("tool", "?")
+def format_step(step, status="future"):
+    icon = {"done":"✅","pending":"⏸️","future":"⬜"}.get(status,"⬜")
+    ps = ", ".join(f"{k}={v}" for k,v in step.get("params",{}).items())
+    if len(ps)>80: ps=ps[:77]+"..."
+    conf = " 🔒" if step.get("requires_confirmation") else ""
+    return (f"<div class='plan-step plan-step-{status}'>{icon} <b>{step.get('tool','?')}</b>{conf}<br>"
+            f"<span style='color:#475569;font-size:11px;font-family:monospace'>{ps}</span></div>")
+
+def render_plan_state(steps, completed=0, pending=None):
+    lines = ["**📋 Plan:**"]
+    for i,s in enumerate(steps):
+        status = "done" if i<completed else ("pending" if i==pending else "future")
+        lines.append(format_step(s,status))
+    return "\n".join(lines)
+
+def format_tool_result(tool, output):
+    if tool=="list_folder":
+        items=output.get("items",[])
+        if not items: return "📂 Empty folder."
+        names="\n".join(f"  - {Path(p).name}" for p in items[:20])
+        more=f"\n  ... and {len(items)-20} more" if len(items)>20 else ""
+        return f"📂 **{output.get('count',len(items))} item(s):**\n{names}{more}"
+    if tool=="move_file":    return f"✅ Moved to `{output.get('path')}`"
+    if tool=="copy_file":    return f"✅ Copied to `{output.get('path')}`"
+    if tool=="delete_file":  return f"🗑️ Deleted: `{output.get('path')}`"
+    if tool=="rename_file":  return f"✅ Renamed to `{Path(output.get('path','')).name}`"
+    if tool=="create_folder":return f"✅ Folder created: `{output.get('path')}`"
+    if tool=="get_file_info":
+        return (f"📄 **{output.get('name')}**\n- Size: `{output.get('size_kb')} KB`\n"
+                f"- Type: `{output.get('extension')}`\n- Location: `{output.get('parent')}`")
+    if tool=="search_content":
+        src=", ".join(f"`{s}`" for s in output.get("sources",[])) or "—"
+        return f"🔍 **Answer:** {output.get('answer','')}\n\n📎 **Sources:** {src}\n📊 Chunks: {output.get('chunks_used',0)}"
+    if tool=="create_file":     return f"✅ File created: `{output.get('path')}`"
+    if tool=="append_to_file":  return f"✅ Appended to: `{Path(output.get('path','')).name}`"
+    if tool=="overwrite_file":  return f"✅ Overwritten: `{Path(output.get('path','')).name}`"
+    if tool=="batch_operation":
+        files=output.get("files",[]); msg=output.get("message","")
+        if not files: return f"📂 {msg}"
+        names="\n".join(f"  - {Path(p).name}" for p in files[:10])
+        more=f"\n  ... and {len(files)-10} more" if len(files)>10 else ""
+        return f"✅ **{msg}**\n{names}{more}"
+    if tool=="find_files_advanced":
+        files=output.get("files",[]); msg=output.get("message","")
+        if not files: return "🔍 No files found."
+        names="\n".join(f"  - {Path(p).name}" for p in files[:15])
+        more=f"\n  ... and {len(files)-15} more" if len(files)>15 else ""
+        return f"🔍 **{msg}**\n{names}{more}"
+    if tool=="smart_rename":
+        return (f"✅ Smart renamed:\n- **Before:** `{output.get('old_name')}`\n"
+                f"- **After:** `{output.get('new_name')}`\n- **By:** {output.get('suggested_by')}")
+    if tool=="convert_pdf":
+        return f"✅ PDF → Word:\n- **From:** `{output.get('original')}`\n- **To:** `{output.get('output')}`"
+    if tool=="preview_file":
+        note = f"\n\n*... (showing first 2000 of {output.get('total_chars')} chars)*" if output.get("truncated") else ""
+        return f"📄 **{output.get('name')}**\n\n```\n{output.get('content','')}\n```{note}"
+    return f"✅ {tool} completed."
+
+def format_plan_result(steps, state):
+    parts=[render_plan_state(steps, len(state.get("results",[])), state.get("pending_step_index"))]
+    if state.get("results"):
+        parts.append("\n**Results:**\n")
+        for r in state["results"]:
+            parts.append(format_tool_result(r["tool"], r["output"] if isinstance(r["output"],dict) else {}))
+            parts.append("")
+    if state["status"]=="needs_confirmation": parts.append("\n⚠️ **Confirmation needed.** Use the buttons below.")
+    elif state["status"]=="failed": parts.append(f"\n❌ **Plan failed:** {state.get('error','unknown')}")
+    else: parts.append("\n🎉 **Plan completed.**")
+    return "\n".join(parts)
+
+
+# ============================================================
+# Execute action
+# ============================================================
+def execute_action(action_result):
+    agent  = st.session_state.file_agent
+    action = action_result.get("action","unknown")
+    params = action_result.get("params",{})
+    message= action_result.get("message","")
+
+    if action=="multi_step":
+        steps=action_result["steps"]
+        st.session_state.active_plan={"steps":steps,"paused_state":None}
+        state=st.session_state.plan_executor.run_plan(steps=steps,start_index=0,context={},log_fn=log_operation)
+        if state["status"]=="needs_confirmation": st.session_state.active_plan["paused_state"]=state
+        else: st.session_state.active_plan=None
+        return format_plan_result(steps,state)
 
     try:
-        resolved = st.session_state.plan_executor._resolve_value(
-            pending_step.get("params", {}),
-            paused_state["context"],
-        )
-    except Exception:
-        resolved = pending_step.get("params", {})
-
-    target = resolved.get("path") or resolved.get("source") or "?"
-
-    st.markdown(
-        f"⚠️ **Confirm step:** `{tool}` on **`{Path(str(target)).name}`**?",
-        unsafe_allow_html=True,
-    )
-
-    col1, col2 = st.columns(2)
-    with col1:
-        if st.button("✅ Yes, continue", type="primary", key="plan_confirm"):
-            new_state = st.session_state.plan_executor.resume_plan(
-                steps=plan["steps"],
-                paused_state=paused_state,
-                confirmed=True,
-                log_fn=log_operation,
-            )
-            response = format_plan_result(plan["steps"], new_state)
-            st.session_state.messages.append({"role": "assistant", "content": response})
-
-            if new_state["status"] == "needs_confirmation":
-                plan["paused_state"] = new_state
-            else:
-                st.session_state.active_plan = None
-            st.rerun()
-
-    with col2:
-        if st.button("❌ Skip this step", key="plan_skip"):
-            new_state = st.session_state.plan_executor.resume_plan(
-                steps=plan["steps"],
-                paused_state=paused_state,
-                confirmed=False,
-                log_fn=log_operation,
-            )
-            response = format_plan_result(plan["steps"], new_state)
-            st.session_state.messages.append({"role": "assistant", "content": response})
-
-            if new_state["status"] == "needs_confirmation":
-                plan["paused_state"] = new_state
-            else:
-                st.session_state.active_plan = None
-            st.rerun()
-
-
-# ============================================================
-# Single-action delete confirmation handler (existing)
-# ============================================================
-def handle_single_delete_confirmation():
-    if not st.session_state.pending_delete:
-        return
-
-    col1, col2 = st.columns(2)
-    with col1:
-        if st.button("✅ Yes, Delete", type="primary", key="single_delete_yes"):
+        if action=="list_folder":
+            path=params.get("path",str(DEFAULT_SANDBOX)); items=agent.list_folder(path)
+            if not items: return f"📂 **{Path(path).name}** is empty."
+            return f"📂 **Contents of {Path(path).name}:**\n\n"+"".join(f"{'📁' if i.is_dir() else '📄'} {i.name}\n" for i in items)
+        elif action=="move_file":
+            dst=agent.move_file(params["source"],params["destination"]); log_operation("move",params["source"],str(dst))
+            return f"✅ Moved **{Path(params['source']).name}** → `{dst}`"
+        elif action=="copy_file":
+            dst=agent.copy_file(params["source"],params["destination"]); log_operation("copy",params["source"],str(dst))
+            return f"✅ Copied **{Path(params['source']).name}** → `{dst}`"
+        elif action=="delete_file":
+            st.session_state.pending_delete=params.get("path","")
+            return f"⚠️ **Confirm Delete:** `{Path(params.get('path','')).name}`?\n\nUse the buttons below."
+        elif action=="rename_file":
+            new=agent.rename_file(params["path"],params["new_name"]); log_operation("rename",params["path"],str(new))
+            return f"✅ Renamed to **{new.name}**"
+        elif action=="create_folder":
+            f=agent.create_folder(params["path"]); log_operation("create_folder",str(f))
+            return f"✅ Folder created: **{f.name}**"
+        elif action=="create_file":
+            f=agent.create_file(params["path"],params.get("content","")); log_operation("create_file",str(f))
+            return f"✅ File created: **{f.name}**"
+        elif action=="append_to_file":
+            f=agent.append_to_file(params["path"],params["content"]); log_operation("append",str(f))
+            return f"✅ Content appended to: **{Path(str(f)).name}**"
+        elif action=="overwrite_file":
+            f=agent.overwrite_file(params["path"],params["content"]); log_operation("overwrite",str(f))
+            return f"✅ File overwritten: **{Path(str(f)).name}**"
+        elif action=="batch_operation":
+            result=agent.batch_operation(
+                folder_path=params["folder_path"],operation=params["operation"],
+                extension=params.get("extension"),destination=params.get("destination"),
+                confirmed=params.get("operation")!="delete")
+            if result.get("needs_confirmation"):
+                st.session_state.pending_batch={"params":params,"files":result["files"],"count":result["count"]}
+                names="\n".join(f"- {Path(p).name}" for p in result["files"][:10])
+                more=f"\n... and {result['count']-10} more" if result['count']>10 else ""
+                return f"⚠️ **Confirm Batch Delete:** {result['count']} file(s):\n\n{names}{more}\n\nUse buttons below."
+            log_operation("batch_"+params["operation"],params["folder_path"])
+            return f"✅ {result['message']}"
+        elif action=="find_files_advanced":
+            files=agent.find_files_advanced(
+                folder_path=params.get("folder_path",str(DEFAULT_SANDBOX)),
+                extension=params.get("extension"),min_size_kb=params.get("min_size_kb"),
+                max_size_kb=params.get("max_size_kb"),modified_within_days=params.get("modified_within_days"),
+                name_contains=params.get("name_contains"))
+            if not files: return "🔍 No files found."
+            names="\n".join(f"{'📁' if Path(p).is_dir() else '📄'} {Path(p).name}" for p in files[:15])
+            more=f"\n... and {len(files)-15} more" if len(files)>15 else ""
+            return f"🔍 **Found {len(files)} file(s):**\n\n{names}{more}"
+        elif action=="smart_rename":
+            from rag.reader import FileReader as FR
+            import anthropic; from config import ANTHROPIC_API_KEY, CLAUDE_MODEL
+            path=params.get("path","")
+            try: content=FR().read(path).get("text","")
+            except: content=""
+            if content:
+                try:
+                    resp=anthropic.Anthropic(api_key=ANTHROPIC_API_KEY).messages.create(
+                        model=CLAUDE_MODEL,max_tokens=50,
+                        messages=[{"role":"user","content":f"Suggest a short filename (2-4 words, underscores, English, no extension):\n\n{content[:500]}\n\nReply ONLY with the filename."}])
+                    suggested=resp.content[0].text.strip()
+                except: suggested=Path(path).stem
+            else: suggested=Path(path).stem
             try:
-                path = st.session_state.pending_delete
-                st.session_state.file_agent.delete_file(path, confirmed=True)
-                log_operation("delete", path)
-                response = f"🗑️ Deleted **{Path(path).name}** successfully."
-            except Exception as e:
-                response = f"❌ Delete failed: {e}"
-            st.session_state.messages.append({"role": "assistant", "content": response})
-            st.session_state.pending_delete = None
+                new=agent.smart_rename(path,suggested); log_operation("smart_rename",path,str(new))
+                return f"✅ **Smart Rename:**\n- **Before:** `{Path(path).name}`\n- **After:** `{new.name}`\n- **By:** Claude AI"
+            except Exception as e: return f"❌ Smart rename failed: {e}"
+        elif action=="get_file_info":
+            info=agent.get_file_info(params["path"])
+            return f"📄 **{info['name']}**\n\n- Size: `{info['size_kb']} KB`\n- Type: `{info['extension']}`\n- Location: `{info['parent']}`"
+        elif action=="preview_file":
+            result=agent.preview_file(params["path"])
+            note=f"\n\n*... (showing first 2000 of {result['total_chars']} chars)*" if result["truncated"] else ""
+            return f"📄 **{result['name']}**\n\n```\n{result['content']}\n```{note}"
+        elif action=="convert_pdf":
+            docx=agent.convert_pdf_to_docx(params["path"],params.get("output_path"))
+            log_operation("convert_pdf",params["path"],str(docx))
+            return f"✅ **PDF → Word:**\n- **From:** `{Path(params['path']).name}`\n- **To:** `{docx.name}`\n- **Saved in:** `{docx.parent}`"
+        elif action=="search_content":
+            if not st.session_state.index_ready:
+                return "⚠️ No files indexed yet. Click **⚡ Index Files** in the sidebar first."
+            result=st.session_state.retriever.ask(params.get("query",""))
+            src=", ".join(f"`{s}`" for s in result["sources"]) or "unknown"
+            return f"🔍 **Answer:**\n\n{result['answer']}\n\n📎 **Sources:** {src}\n📊 Chunks: {result['chunks_used']}"
+        elif action=="error": return f"❌ **Error:** {message}"
+        else: return f"🤔 {message or 'Could not understand. Please try again.'}"
+    except Exception as e:
+        return f"❌ **Error during {action}:** {str(e)}"
+
+
+# ============================================================
+# Confirmation handlers
+# ============================================================
+def handle_plan_confirmation():
+    plan=st.session_state.active_plan
+    if not plan or not plan.get("paused_state"): return
+    paused=plan["paused_state"]; step=paused["pending_step"]; tool=step.get("tool","?")
+    try: resolved=st.session_state.plan_executor._resolve_value(step.get("params",{}),paused["context"])
+    except: resolved=step.get("params",{})
+    target=resolved.get("path") or resolved.get("source") or "?"
+    st.markdown(f"⚠️ **Confirm:** `{tool}` on **`{Path(str(target)).name}`**?")
+    c1,c2=st.columns(2)
+    with c1:
+        if st.button("✅ Yes, continue",type="primary",key="plan_confirm"):
+            ns=st.session_state.plan_executor.resume_plan(steps=plan["steps"],paused_state=paused,confirmed=True,log_fn=log_operation)
+            st.session_state.messages.append({"role":"assistant","content":format_plan_result(plan["steps"],ns)})
+            plan["paused_state"]=ns if ns["status"]=="needs_confirmation" else None
+            if not plan["paused_state"]: st.session_state.active_plan=None
             st.rerun()
-    with col2:
-        if st.button("❌ Cancel", key="single_delete_cancel"):
-            st.session_state.messages.append({
-                "role": "assistant",
-                "content": "🚫 Delete cancelled."
-            })
-            st.session_state.pending_delete = None
+    with c2:
+        if st.button("❌ Skip",key="plan_skip"):
+            ns=st.session_state.plan_executor.resume_plan(steps=plan["steps"],paused_state=paused,confirmed=False,log_fn=log_operation)
+            st.session_state.messages.append({"role":"assistant","content":format_plan_result(plan["steps"],ns)})
+            plan["paused_state"]=ns if ns["status"]=="needs_confirmation" else None
+            if not plan["paused_state"]: st.session_state.active_plan=None
             st.rerun()
+
+def handle_single_delete_confirmation():
+    if not st.session_state.pending_delete: return
+    c1,c2=st.columns(2)
+    with c1:
+        if st.button("✅ Yes, Delete",type="primary",key="single_delete_yes"):
+            try:
+                path=st.session_state.pending_delete
+                st.session_state.file_agent.delete_file(path,confirmed=True)
+                log_operation("delete",path)
+                resp=f"🗑️ Deleted **{Path(path).name}** successfully."
+            except Exception as e: resp=f"❌ Delete failed: {e}"
+            st.session_state.messages.append({"role":"assistant","content":resp})
+            st.session_state.pending_delete=None; st.rerun()
+    with c2:
+        if st.button("❌ Cancel",key="single_delete_cancel"):
+            st.session_state.messages.append({"role":"assistant","content":"🚫 Delete cancelled."})
+            st.session_state.pending_delete=None; st.rerun()
 
 def handle_batch_delete_confirmation():
-    if not st.session_state.pending_batch:
-        return
-
-    batch = st.session_state.pending_batch
-    st.markdown(
-        f"⚠️ **Confirm deleting {batch['count']} file(s)?**",
-        unsafe_allow_html=True,
-    )
-
-    col1, col2 = st.columns(2)
-    with col1:
-        if st.button("✅ Yes, Delete All", type="primary", key="batch_delete_yes"):
+    if not st.session_state.pending_batch: return
+    batch=st.session_state.pending_batch
+    st.markdown(f"⚠️ **Confirm deleting {batch['count']} file(s)?**")
+    c1,c2=st.columns(2)
+    with c1:
+        if st.button("✅ Yes, Delete All",type="primary",key="batch_delete_yes"):
             try:
-                result = st.session_state.file_agent.batch_operation(
-                    folder_path=batch["params"]["folder_path"],
-                    operation="delete",
-                    extension=batch["params"].get("extension"),
-                    confirmed=True,
-                )
-                log_operation("batch_delete", batch["params"]["folder_path"])
-                response = f"🗑️ Deleted **{result['count']}** file(s) successfully."
-            except Exception as e:
-                response = f"❌ Batch delete failed: {e}"
-            st.session_state.messages.append({"role": "assistant", "content": response})
-            st.session_state.pending_batch = None
-            st.rerun()
-    with col2:
-        if st.button("❌ Cancel", key="batch_delete_cancel"):
-            st.session_state.messages.append({
-                "role": "assistant",
-                "content": "🚫 Batch delete cancelled."
-            })
-            st.session_state.pending_batch = None
-            st.rerun()
+                result=st.session_state.file_agent.batch_operation(
+                    folder_path=batch["params"]["folder_path"],operation="delete",
+                    extension=batch["params"].get("extension"),confirmed=True)
+                log_operation("batch_delete",batch["params"]["folder_path"])
+                resp=f"🗑️ Deleted **{result['count']}** file(s)."
+            except Exception as e: resp=f"❌ Batch delete failed: {e}"
+            st.session_state.messages.append({"role":"assistant","content":resp})
+            st.session_state.pending_batch=None; st.rerun()
+    with c2:
+        if st.button("❌ Cancel",key="batch_delete_cancel"):
+            st.session_state.messages.append({"role":"assistant","content":"🚫 Batch delete cancelled."})
+            st.session_state.pending_batch=None; st.rerun()
+
 
 # ============================================================
-# Main chat area
+# Quick action buttons
+# ============================================================
+QUICK_ACTIONS = [
+    ("📂", "List my files"),
+    ("⚡", "Index files"),
+    ("🔍", "Search content"),
+    ("📄", "Convert PDF to Word"),
+    ("✏️", "Smart rename"),
+    ("🗑️", "Clear chat"),
+]
+
+def render_quick_actions():
+    cols = st.columns(len(QUICK_ACTIONS))
+    for i, (col, (emoji, label)) in enumerate(zip(cols, QUICK_ACTIONS)):
+        with col:
+            if st.button(f"{emoji} {label}", key=f"qa_{i}", use_container_width=True):
+                if label == "Clear chat":
+                    st.session_state.messages = []
+                    st.session_state.orchestrator.reset()
+                    st.rerun()
+                elif label == "Index files":
+                    with st.spinner("Indexing..."):
+                        try:
+                            reader = FileReader()
+                            results = reader.read_folder(DEFAULT_SANDBOX)
+                            successful = [r for r in results if r["success"]]
+                            if successful:
+                                idx = st.session_state.indexer
+                                idx.index_documents(results); idx.build_index(); idx.save()
+                                st.session_state.retriever = Retriever(idx)
+                                st.session_state.index_ready = True
+                        except Exception:
+                            pass
+                    st.rerun()
+                else:
+                    st.session_state.quick_prompt = label
+                    st.rerun()
+
+
+# ============================================================
+# Chat page
 # ============================================================
 def render_chat():
-    st.markdown(f"""
-    <p class='main-header'>🗂️ {APP_NAME}</p>
-    <p class='sub-header'>AI-powered file manager · Powered by Claude API</p>
-    """, unsafe_allow_html=True)
+    idx_badge = ("<span class='chat-badge'>● Indexed</span>"
+                 if st.session_state.index_ready
+                 else "<span class='chat-badge-off'>● Not Indexed</span>")
+    st.markdown(
+        f"<div class='chat-header'><span style='font-size:28px'>🗂️</span>"
+        f"<span class='chat-title'>{APP_NAME}</span>{idx_badge}</div>",
+        unsafe_allow_html=True
+    )
 
-    st.divider()
+    render_quick_actions()
+    st.markdown("<div style='margin-bottom:8px'></div>", unsafe_allow_html=True)
 
     if not st.session_state.messages:
         st.markdown("""
-        <div style='text-align:center; padding: 40px 20px; color:#6b7280'>
-            <span style='font-size:48px'>👋</span>
-            <h3 style='color:#818cf8'>Welcome to AI-FileFlow!</h3>
-            <p>Try commands like:</p>
-            <p>📂 <i>"Show me what's in my sandbox folder"</i></p>
-            <p>📁 <i>"Create a folder called Projects"</i></p>
-            <p>🔍 <i>"Find the file that mentions invoices and delete it"</i></p>
-            <p>❓ <i>"Search for the report, then copy it to Backup"</i></p>
+        <div class='welcome-empty'>
+            <h3>What would you like to do?</h3>
+            <p>Try: <i>"Find all PDF files"</i> &nbsp;·&nbsp; <i>"Convert report.pdf to Word"</i> &nbsp;·&nbsp; <i>"Show content of notes.txt"</i></p>
         </div>
         """, unsafe_allow_html=True)
 
@@ -800,49 +712,46 @@ def render_chat():
         with st.chat_message(msg["role"]):
             st.markdown(msg["content"], unsafe_allow_html=True)
 
-    # Show plan-level confirmation (multi-step)
     handle_plan_confirmation()
-
-    # Show single-action delete confirmation
     handle_single_delete_confirmation()
     handle_batch_delete_confirmation()
 
-    if prompt := st.chat_input("Type a command or ask a question..."):
-        st.session_state.messages.append({"role": "user", "content": prompt})
-        with st.chat_message("user"):
-            st.markdown(prompt)
+    # Quick prompt injection
+    injected = st.session_state.get("quick_prompt")
+    if injected:
+        st.session_state.quick_prompt = None
+        st.session_state.messages.append({"role":"user","content":injected})
+        with st.chat_message("user"): st.markdown(injected)
+        with st.chat_message("assistant"):
+            with st.spinner("Thinking..."):
+                action_result = st.session_state.orchestrator.process(injected)
+                response = execute_action(action_result)
+            st.markdown(response, unsafe_allow_html=True)
+        st.session_state.messages.append({"role":"assistant","content":response})
+        st.rerun()
 
+    if prompt := st.chat_input("Type a command or ask a question..."):
+        st.session_state.messages.append({"role":"user","content":prompt})
+        with st.chat_message("user"): st.markdown(prompt)
         with st.chat_message("assistant"):
             with st.spinner("Thinking..."):
                 action_result = st.session_state.orchestrator.process(prompt)
                 response = execute_action(action_result)
             st.markdown(response, unsafe_allow_html=True)
-
-            # Show before/after visualization
-            if action_result.get("action") == "multi_step":
-                plan_results = st.session_state.get("_last_plan_results", [])
-                for r in plan_results:
-                    if "before_items" in r and "after_items" in r:
-                        from ui.visualizer import render_before_after
-                        render_before_after(
-                            r["before_items"],
-                            r["after_items"],
-                            Path(str(DEFAULT_SANDBOX)).name
-                        )
-
-
-        st.session_state.messages.append({"role": "assistant", "content": response})
+        st.session_state.messages.append({"role":"assistant","content":response})
         st.rerun()
 
 
 # ============================================================
-# Main entry point
+# Main
 # ============================================================
 def main():
     init_session()
     render_sidebar()
-    render_chat()
-
+    if st.session_state.page == "intro":
+        render_intro()
+    else:
+        render_chat()
 
 if __name__ == "__main__":
     main()

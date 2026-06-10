@@ -385,3 +385,64 @@ def test_index_updates_after_undo(indexed_agent):
 
     sources = [c["source"] for c in indexer.chunks]
     assert any("index_test.txt" in s for s in sources)
+# ============================================================
+# Tests: convert_pdf_to_docx
+# ============================================================
+def test_convert_pdf_creates_docx(agent, setup_sandbox):
+        from reportlab.lib.pagesizes import letter
+        from reportlab.platypus import SimpleDocTemplate, Paragraph
+        from reportlab.lib.styles import getSampleStyleSheet
+
+        pdf_path = setup_sandbox / "test_convert.pdf"
+        doc = SimpleDocTemplate(str(pdf_path), pagesize=letter)
+        doc.build([Paragraph("Hello World", getSampleStyleSheet()["Normal"])])
+
+        result = agent.convert_pdf_to_docx(pdf_path)
+        assert result.exists()
+        assert result.suffix == ".docx"
+        assert result.stem == "test_convert"
+
+def test_convert_pdf_custom_output(agent, setup_sandbox):
+        from reportlab.lib.pagesizes import letter
+        from reportlab.platypus import SimpleDocTemplate, Paragraph
+        from reportlab.lib.styles import getSampleStyleSheet
+
+        pdf_path = setup_sandbox / "test_convert2.pdf"
+        out_path = setup_sandbox / "custom_output.docx"
+        doc = SimpleDocTemplate(str(pdf_path), pagesize=letter)
+        doc.build([Paragraph("Custom output test", getSampleStyleSheet()["Normal"])])
+
+        result = agent.convert_pdf_to_docx(pdf_path, out_path)
+        assert result == out_path
+        assert result.exists()
+
+def test_convert_non_pdf_raises(agent, setup_sandbox):
+        txt = setup_sandbox / "not_a_pdf.txt"
+        txt.write_text("hello", encoding="utf-8")
+        with pytest.raises(ValueError):
+            agent.convert_pdf_to_docx(txt)
+
+def test_convert_missing_file_raises(agent, setup_sandbox):
+        with pytest.raises(FileNotFoundError):
+            agent.convert_pdf_to_docx(setup_sandbox / "ghost.pdf")
+
+# ============================================================
+# Tests: preview_file
+# ============================================================
+def test_preview_file_returns_content(agent, sample_file):
+        result = agent.preview_file(sample_file)
+        assert result["name"] == sample_file.name
+        assert result["content"] != ""
+        assert result["truncated"] == False
+
+def test_preview_file_truncation(agent, setup_sandbox):
+        big = setup_sandbox / "big.txt"
+        big.write_text("x" * 5000, encoding="utf-8")
+        result = agent.preview_file(big)
+        assert result["truncated"] == True
+        assert len(result["content"]) == 2000
+        assert result["total_chars"] == 5000
+
+def test_preview_missing_file_raises(agent, setup_sandbox):
+    with pytest.raises(FileNotFoundError):
+        agent.preview_file(setup_sandbox / "ghost.txt")

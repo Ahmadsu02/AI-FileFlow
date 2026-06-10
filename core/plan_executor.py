@@ -11,10 +11,12 @@ Handles:
 
 import re
 from pathlib import Path
-from config import DEFAULT_SANDBOX
 
-# Pattern: $name.field  -- e.g. $found.path
+
+# Pattern: $name.field         -- e.g. $found.path
+# Pattern: $name.field[index]  -- e.g. $found.files[0]
 REFERENCE_PATTERN = re.compile(r"^\$(\w+)\.(\w+)$")
+REFERENCE_INDEX_PATTERN = re.compile(r"^\$(\w+)\.(\w+)\[(\d+)\]$")
 
 # Tools that change the file system and require a re-index afterward
 FILE_CHANGING_TOOLS = {"rename_file", "move_file", "copy_file", "delete_file", "create_folder"}
@@ -32,15 +34,6 @@ class PlanExecutor:
         self.file_agent = file_agent
         self.retriever_provider = retriever_provider
 
-    def _snapshot_folder(self, folder_path: str) -> list:
-        """Take a snapshot of folder contents before/after operations."""
-        try:
-            folder = Path(folder_path)
-            if folder.exists() and folder.is_dir():
-                return list(folder.iterdir())
-            return []
-        except Exception:
-            return []
     # ============================================================
     # Resolve $ref values in params using context
     # ============================================================
@@ -57,7 +50,47 @@ class PlanExecutor:
             return [self._resolve_value(v, context) for v in value]
 
         if isinstance(value, str):
-            match = REFERENCE_PATTERN.match(value.strip())
+            stripped = value.strip()
+
+            # Try $name.field[index] first  (e.g. $found.files[0])
+            match_idx = REFERENCE_INDEX_PATTERN.match(stripped)
+            if match_idx:
+                ref_name, field, idx = match_idx.group(1), match_idx.group(2), int(match_idx.group(3))
+                if ref_name not in context:
+                    raise ValueError(f"Reference '${ref_name}' not found in earlier steps")
+                ref_result = context[ref_name]
+                if not isinstance(ref_result, dict) or field not in ref_result:
+                    raise ValueError(
+                        f"Field '{field}' not found in step '{ref_name}'. "
+                        f"Available: {list(ref_result.keys()) if isinstance(ref_result, dict) else 'not a dict'}"
+                    )
+                arr = ref_result[field]
+                if not isinstance(arr, list):
+                    raise ValueError(f"Field '{field}' in '{ref_name}' is not a list")
+                if idx >= len(arr):
+                    raise ValueError(
+                        f"Index [{idx}] out of range for '{ref_name}.{field}' "
+                        f"(list has {len(arr)} items)"
+                    )
+                return arr[idx]
+
+            # Try $name.field  (e.g. $found.path)
+            stripped = value.strip()
+            match_idx = REFERENCE_INDEX_PATTERN.match(stripped)
+            if match_idx:
+                ref_name, field, idx = match_idx.group(1), match_idx.group(2), int(match_idx.group(3))
+                if ref_name not in context:
+                    raise ValueError(f"Reference '${ref_name}' not found in earlier steps")
+                ref_result = context[ref_name]
+                if not isinstance(ref_result, dict) or field not in ref_result:
+                    raise ValueError(f"Field '{field}' not found in step '{ref_name}'.")
+                arr = ref_result[field]
+                if not isinstance(arr, list):
+                    raise ValueError(f"Field '{field}' in '{ref_name}' is not a list")
+                if idx >= len(arr):
+                    raise ValueError(f"Index [{idx}] out of range (list has {len(arr)} items)")
+                return arr[idx]
+            match = REFERENCE_PATTERN.match(stripped)
             if match:
                 ref_name, field = match.group(1), match.group(2)
                 if ref_name not in context:
@@ -253,7 +286,22 @@ class PlanExecutor:
                 "suggested_by": "Claude AI"
             }
         elif tool == "get_file_info":
+
             return agent.get_file_info(params["path"])
+
+        elif tool == "convert_pdf":
+            new_path = agent.convert_pdf_to_docx(
+                params["path"],
+                params.get("output_path")
+            )
+            return {
+                "path": str(new_path),
+                "original": Path(params["path"]).name,
+                "output": new_path.name,
+            }
+        elif tool == "preview_file":
+            result = agent.preview_file(params["path"])
+            return result
 
         elif tool == "search_content":
             retriever = self.retriever_provider()
@@ -341,7 +389,6 @@ class PlanExecutor:
                     "error": str(e),
                     "failed_step_index": i,
                 }
-            before_items = self._snapshot_folder(str(DEFAULT_SANDBOX))
 
             # Execute the tool
             try:
@@ -367,14 +414,7 @@ class PlanExecutor:
                 "params": resolved_params,
                 "output": output,
             })
-            # Snapshot after
-            after_items = self._snapshot_folder(str(DEFAULT_SANDBOX))
 
-            # Store before/after if folder changed
-            if step["tool"] in FILE_CHANGING_TOOLS:
-                result_entry = results[-1]
-                result_entry["before_items"] = before_items
-                result_entry["after_items"] = after_items
             # Save under "store_as" name if provided
             if step.get("store_as"):
                 context[step["store_as"]] = output
