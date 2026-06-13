@@ -106,53 +106,54 @@ class PlanExecutor:
 
         return value
 
-    # ============================================================
-    # Auto re-index after file system changes (fixes Stale Index)
-    # ============================================================
-    def _trigger_reindex(self):
-        """
-        Silently rebuild the FAISS index after a file-changing operation.
 
-        Why this is needed:
-        If the user renames/moves/deletes a file and then searches by content,
-        the old index still holds the previous file path. This causes the
-        multi-step plan to operate on a path that no longer exists.
-
-        This method clears and rebuilds the index so the next search_content
-        call always returns a fresh, accurate file path.
-        """
+    # ============================================================
+    # Incremental index update after file system changes
+    # ============================================================
+    def _reindex_remove(self, path):
+        """Remove a file's chunks from the index (e.g. after delete)."""
         retriever = self.retriever_provider()
         if retriever is None:
-            # Nothing indexed yet — nothing to refresh
             return
+        try:
+            retriever.indexer.remove_document(str(path))
+            retriever.indexer.save()
+            print(f"[*] Index updated: removed {Path(path).name}")
+        except Exception as e:
+            print(f"[!] Index remove failed (non-fatal): {e}")
 
+    def _reindex_add(self, path):
+        """Add a new file's chunks to the index (e.g. after create/copy)."""
+        retriever = self.retriever_provider()
+        if retriever is None:
+            return
         try:
             from rag.reader import FileReader
-            from config import DEFAULT_SANDBOX
-
             reader = FileReader()
-            results = reader.read_folder(DEFAULT_SANDBOX)
-            successful = [r for r in results if r["success"]]
-
-            if not successful:
-                # No supported files left — clear the index
-                retriever.indexer.chunks = []
-                retriever.indexer.index = None
-                print("[*] Index cleared (no supported files found).")
-                return
-
-            # Rebuild in-place on the same indexer object
-            retriever.indexer.chunks = []
-            retriever.indexer.index = None
-            retriever.indexer.index_documents(results)
-            retriever.indexer.build_index()
-            retriever.indexer.save()
-
-            print(f"[*] Index refreshed: {len(successful)} file(s) re-indexed.")
-
+            result = reader.read(path)
+            if result["success"] and result["text"]:
+                retriever.indexer.add_document(result["text"], str(path))
+                retriever.indexer.save()
+                print(f"[*] Index updated: added {Path(path).name}")
         except Exception as e:
-            # Re-indexing failure should never crash the plan
-            print(f"[!] Index refresh failed (non-fatal): {e}")
+            print(f"[!] Index add failed (non-fatal): {e}")
+
+    def _reindex_update(self, old_path, new_path):
+        """Update index for a renamed/moved file (remove old, add new)."""
+        retriever = self.retriever_provider()
+        if retriever is None:
+            return
+        try:
+            from rag.reader import FileReader
+            reader = FileReader()
+            result = reader.read(new_path)
+            retriever.indexer.remove_document(str(old_path))
+            if result["success"] and result["text"]:
+                retriever.indexer.add_document(result["text"], str(new_path))
+            retriever.indexer.save()
+            print(f"[*] Index updated: {Path(old_path).name} -> {Path(new_path).name}")
+        except Exception as e:
+            print(f"[!] Index update failed (non-fatal): {e}")
 
     # ============================================================
     # Execute a single tool with resolved params
@@ -162,8 +163,9 @@ class PlanExecutor:
         Run a single tool and return a normalized result dict.
         Each tool MUST return a dict so it can be referenced later.
 
-        After any file-changing tool, the FAISS index is automatically
-        refreshed so subsequent search_content steps see the new state.
+        After any file-changing tool, the FAISS index is incrementally
+        updated (add/remove/update) so subsequent search_content steps
+        see the new state, without rebuilding the whole index.
         """
         agent = self.file_agent
 
@@ -176,44 +178,49 @@ class PlanExecutor:
             }
 
         elif tool == "move_file":
+            old_path = params["source"]
             new_path = agent.move_file(params["source"], params["destination"])
-            self._trigger_reindex()
+            self._reindex_update(old_path, new_path)
             return {"path": str(new_path)}
 
         elif tool == "copy_file":
             new_path = agent.copy_file(params["source"], params["destination"])
-            self._trigger_reindex()
+            self._reindex_add(new_path)
             return {"path": str(new_path)}
 
         elif tool == "delete_file":
             # Confirmation is enforced at the plan level (not here).
             # Once we reach this point, confirmation already happened.
-            agent.delete_file(params["path"], confirmed=True)
-            self._trigger_reindex()
-            return {"deleted": True, "path": params["path"]}
+            target_path = params["path"]
+            agent.delete_file(target_path, confirmed=True)
+            self._reindex_remove(target_path)
+            return {"deleted": True, "path": target_path}
 
         elif tool == "rename_file":
+            old_path = params["path"]
             new_path = agent.rename_file(params["path"], params["new_name"])
-            self._trigger_reindex()
+            self._reindex_update(old_path, new_path)
             return {"path": str(new_path)}
 
         elif tool == "create_folder":
             new_path = agent.create_folder(params["path"])
-            self._trigger_reindex()
+            # Creating an empty folder doesn't affect the index
             return {"path": str(new_path)}
 
         elif tool == "create_file":
             new_path = agent.create_file(params["path"], params.get("content", ""))
+            self._reindex_add(new_path)
             return {"path": str(new_path)}
 
         elif tool == "append_to_file":
             path = agent.append_to_file(params["path"], params["content"])
+            self._reindex_update(path, path)
             return {"path": str(path)}
 
         elif tool == "overwrite_file":
             path = agent.overwrite_file(params["path"], params["content"])
+            self._reindex_update(path, path)
             return {"path": str(path)}
-
 
         elif tool == "batch_operation":
 
@@ -226,6 +233,21 @@ class PlanExecutor:
                 max_size_kb=params.get("max_size_kb"),
                 confirmed=True,
             )
+
+            op = params["operation"]
+            if op == "delete":
+                for f in result.get("files", []):
+                    self._reindex_remove(f)
+            elif op == "copy":
+                for f in result.get("files", []):
+                    self._reindex_add(f)
+            elif op == "move":
+                # result["files"] contains the NEW paths after the move;
+                # the original path = source folder + same filename
+                for new_f in result.get("files", []):
+                    old_f = Path(params["folder_path"]) / Path(new_f).name
+                    self._reindex_update(old_f, new_f)
+
             return result
 
         elif tool == "find_files_advanced":
@@ -242,6 +264,7 @@ class PlanExecutor:
                 "files": [str(f) for f in files],
                 "message": f"Found {len(files)} file(s)."
             }
+
         elif tool == "smart_rename":
             # Step 1: read file content
             try:
@@ -278,15 +301,17 @@ class PlanExecutor:
                 suggested_name = Path(params["path"]).stem
 
             # Step 3: rename the file
+            old_path = params["path"]
             new_path = agent.smart_rename(params["path"], suggested_name)
+            self._reindex_update(old_path, new_path)
             return {
                 "path": str(new_path),
-                "old_name": Path(params["path"]).name,
+                "old_name": Path(old_path).name,
                 "new_name": new_path.name,
                 "suggested_by": "Claude AI"
             }
-        elif tool == "get_file_info":
 
+        elif tool == "get_file_info":
             return agent.get_file_info(params["path"])
 
         elif tool == "convert_pdf":
@@ -294,11 +319,13 @@ class PlanExecutor:
                 params["path"],
                 params.get("output_path")
             )
+            self._reindex_add(new_path)
             return {
                 "path": str(new_path),
                 "original": Path(params["path"]).name,
                 "output": new_path.name,
             }
+
         elif tool == "preview_file":
             result = agent.preview_file(params["path"])
             return result

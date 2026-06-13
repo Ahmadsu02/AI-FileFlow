@@ -16,8 +16,9 @@ UNDO_TEMP_DIR = DEFAULT_SANDBOX / ".undo_temp"
 
 class UndoManager:
 
-    def __init__(self):
+    def __init__(self, retriever_provider=None):
         self.history = []  # list of operation records
+        self.retriever_provider = retriever_provider
         UNDO_TEMP_DIR.mkdir(parents=True, exist_ok=True)
 
     # ================================================
@@ -97,28 +98,65 @@ class UndoManager:
             }
         })
 
-    def _trigger_reindex(self):
-        """Re-index after undo to keep RAG in sync."""
+    def _trigger_reindex(self, before_paths: dict, after_paths: dict):
+        """
+        Incrementally sync the index after an undo operation.
+        before_paths: {old_path: True} -> paths that existed BEFORE the undo
+                       and should be removed from the index if gone now
+        after_paths:  {new_path: True} -> paths that exist AFTER the undo
+                       and should be (re)added to the index
+        """
+        if self.retriever_provider is None:
+            return
+        retriever = self.retriever_provider()
+        if retriever is None:
+            return
+
         try:
             from rag.reader import FileReader
-            from rag.indexer import Indexer
-            from config import DEFAULT_SANDBOX, FAISS_INDEX_PATH
-
             reader = FileReader()
-            results = reader.read_folder(DEFAULT_SANDBOX)
-            successful = [r for r in results if r["success"]]
 
-            if not successful:
-                return
+            for path in before_paths:
+                if not Path(path).exists():
+                    retriever.indexer.remove_document(str(path))
 
-            indexer = Indexer()
-            indexer.index_documents(results)
-            indexer.build_index()
-            indexer.save()
+            for path in after_paths:
+                p = Path(path)
+                if p.exists() and p.is_file():
+                    retriever.indexer.remove_document(str(path))  # avoid dup
+                    result = reader.read(p)
+                    if result["success"] and result["text"]:
+                        retriever.indexer.add_document(result["text"], str(path))
 
-            print(f"[*] Index refreshed after undo: {len(successful)} file(s).")
+            retriever.indexer.save()
+            print("[*] Index synced after undo.")
         except Exception as e:
-            print(f"[!] Index refresh after undo failed (non-fatal): {e}")
+            print(f"[!] Index sync after undo failed (non-fatal): {e}")
+
+        # ================================================
+        # Collect affected paths for incremental reindex
+        # ================================================
+    def _collect_undo_paths(self, data: dict, op_type: str):
+        """
+        Returns (before_paths, after_paths) — the file paths affected
+        by undoing this operation, used for incremental index sync.
+        """
+        before, after = set(), set()
+
+        if op_type == "rename":
+            before.add(data["current_path"])
+            after.add(data["original_path"])
+        elif op_type == "move":
+            before.add(data["current_path"])
+            after.add(data["original_path"])
+        elif op_type == "copy":
+            before.add(data["copied_path"])
+        elif op_type == "create":
+            before.add(data["created_path"])
+        elif op_type == "delete":
+            after.add(data["original_path"])
+
+        return before, after
     # ================================================
     # Undo a specific operation by ID
     # ================================================
@@ -182,8 +220,9 @@ class UndoManager:
             else:
                 return {"success": False, "message": f"Unknown operation type: {op_type}"}
 
-            # Re-index after undo to keep RAG in sync
-            self._trigger_reindex()
+                # Re-index after undo to keep RAG in sync
+            before_paths, after_paths = self._collect_undo_paths(data, op_type)
+            self._trigger_reindex(before_paths, after_paths)
 
             # Remove from history after successful undo
             self.history = [r for r in self.history if r["id"] != operation_id]
@@ -192,6 +231,137 @@ class UndoManager:
         except Exception as e:
             return {"success": False, "message": f"Undo failed: {e}"}
 
+    # ================================================
+    # Undo all operations up to and including a target operation (LIFO)
+    # ================================================
+    def undo_to(self, operation_id: str) -> dict:
+        """
+        Undo all operations from the most recent one back to (and including)
+        the operation with the given ID, in reverse chronological order.
+
+        Returns:
+        {
+            "success": bool,
+            "undone": [ {"id":..., "description":..., "message":...}, ... ],
+            "failed": [ {"id":..., "description":..., "message":...}, ... ],
+            "message": str
+        }
+        """
+        # Find the target operation's position
+        target_index = next(
+            (i for i, r in enumerate(self.history) if r["id"] == operation_id), None
+        )
+
+        if target_index is None:
+            return {
+                "success": False,
+                "undone": [],
+                "failed": [],
+                "message": f"Operation {operation_id} not found."
+            }
+
+        # Operations to undo: from the last one back to target_index (inclusive)
+        # self.history is oldest -> newest, so reverse this slice
+        to_undo = self.history[target_index:][::-1]
+
+        undone = []
+        failed = []
+
+        for record in to_undo:
+            data = record["undo_data"]
+            op_type = data["type"]
+            description = record["description"]
+
+            try:
+                if op_type == "rename":
+                    current = Path(data["current_path"])
+                    original = Path(data["original_path"])
+                    if not current.exists():
+                        failed.append({"id": record["id"], "description": description,
+                                       "message": f"File not found: {current.name}"})
+                        continue
+                    current.rename(original)
+                    message = f"Renamed back: {current.name} → {original.name}"
+
+                elif op_type == "move":
+                    current = Path(data["current_path"])
+                    original = Path(data["original_path"])
+                    if not current.exists():
+                        failed.append({"id": record["id"], "description": description,
+                                       "message": f"File not found: {current.name}"})
+                        continue
+                    original.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(current), str(original))
+                    message = f"Moved back: {current.name} → {original.parent.name}/"
+
+                elif op_type == "copy":
+                    copied = Path(data["copied_path"])
+                    if not copied.exists():
+                        failed.append({"id": record["id"], "description": description,
+                                       "message": f"File not found: {copied.name}"})
+                        continue
+                    copied.unlink()
+                    message = f"Deleted copy: {copied.name}"
+
+                elif op_type == "create":
+                    created = Path(data["created_path"])
+                    if not created.exists():
+                        failed.append({"id": record["id"], "description": description,
+                                       "message": f"File not found: {created.name}"})
+                        continue
+                    created.unlink()
+                    message = f"Deleted created file: {created.name}"
+
+                elif op_type == "delete":
+                    original = Path(data["original_path"])
+                    temp = Path(data["temp_path"]) if data.get("temp_path") else None
+                    if not temp or not temp.exists():
+                        failed.append({"id": record["id"], "description": description,
+                                       "message": "Backup not found, cannot restore."})
+                        continue
+                    original.parent.mkdir(parents=True, exist_ok=True)
+                    if temp.is_dir():
+                        shutil.copytree(str(temp), str(original))
+                    else:
+                        shutil.copy2(str(temp), str(original))
+                    message = f"Restored: {original.name}"
+
+                else:
+                    failed.append({"id": record["id"], "description": description,
+                                   "message": f"Unknown operation type: {op_type}"})
+                    continue
+
+                undone.append({"id": record["id"], "description": description, "message": message})
+
+            except Exception as e:
+                failed.append({"id": record["id"], "description": description, "message": str(e)})
+
+            # Remove all successfully-undone (and attempted) records from history
+            undone_ids = {u["id"] for u in undone}
+            failed_ids = {f["id"] for f in failed}
+            remove_ids = undone_ids | failed_ids
+            self.history = [r for r in self.history if r["id"] not in remove_ids]
+
+            # Collect all affected paths across undone operations, then sync once
+            all_before, all_after = set(), set()
+            for record in to_undo:
+                if record["id"] in undone_ids:
+                    b, a = self._collect_undo_paths(record["undo_data"], record["undo_data"]["type"])
+                    all_before |= b
+                    all_after |= a
+            self._trigger_reindex(all_before, all_after)
+
+        total = len(undone) + len(failed)
+        summary = f"Undid {len(undone)}/{total} operation(s)."
+        if failed:
+            summary += f" {len(failed)} failed."
+
+        return {
+            "success": len(failed) == 0,
+            "undone": undone,
+            "failed": failed,
+            "message": summary
+        }
     # ================================================
     # Get history for display
     # ================================================

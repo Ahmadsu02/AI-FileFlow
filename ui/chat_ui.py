@@ -219,6 +219,7 @@ def init_session():
         "page": "intro", "messages": [], "pending_delete": None,
         "pending_batch": None, "op_log": [], "active_plan": None,
         "index_ready": False, "retriever": None, "quick_prompt": None,
+        "undo_to_target": None,
     }
     for k, v in defaults.items():
         if k not in st.session_state:
@@ -234,11 +235,36 @@ def init_session():
         st.session_state.indexer = Indexer()
     if "undo_manager" not in st.session_state:
         st.session_state.undo_manager = st.session_state.file_agent.undo_manager
+        st.session_state.undo_manager.retriever_provider = lambda: st.session_state.retriever
     if "plan_executor" not in st.session_state:
         st.session_state.plan_executor = PlanExecutor(
             file_agent=st.session_state.file_agent,
             retriever_provider=lambda: st.session_state.retriever,
         )
+
+    # --- Auto-index on first launch ---
+    if not st.session_state.get("_auto_indexed", False):
+        st.session_state._auto_indexed = True
+        from config import FAISS_INDEX_PATH
+        idx = st.session_state.indexer
+        try:
+            if idx.load(FAISS_INDEX_PATH):
+                st.session_state.retriever = Retriever(idx)
+                st.session_state.index_ready = True
+                print("[*] Loaded existing index from disk.")
+            else:
+                reader = FileReader()
+                results = reader.read_folder(DEFAULT_SANDBOX)
+                successful = [r for r in results if r["success"]]
+                if successful:
+                    idx.index_documents(results)
+                    idx.build_index()
+                    idx.save()
+                    st.session_state.retriever = Retriever(idx)
+                    st.session_state.index_ready = True
+                    print(f"[*] Built initial index: {len(successful)} file(s).")
+        except Exception as e:
+            print(f"[!] Auto-index failed (non-fatal): {e}")
 
 
 # ============================================================
@@ -356,26 +382,52 @@ def render_sidebar():
         st.divider()
 
         st.markdown("<div class='sidebar-title'>↩️ Undo History</div>", unsafe_allow_html=True)
-        history = st.session_state.undo_manager.get_history()
+        history = st.session_state.undo_manager.get_history()  # newest first
         if not history:
             st.markdown("<div style='font-size:11px;color:#334155'>Nothing to undo.</div>", unsafe_allow_html=True)
         else:
-            icons = {"rename":"✏️","move":"🔀","copy":"📋","create":"📄","delete":"🗑️"}
-            for record in history:
+            icons = {"rename": "✏️", "move": "🔀", "copy": "📋", "create": "📄", "delete": "🗑️"}
+            for i, record in enumerate(history):
                 icon = icons.get(record["operation"], "⚡")
-                c1, c2 = st.columns([3, 1])
+                c1, c2 = st.columns([4, 1])
                 with c1:
                     st.markdown(f"<div class='log-entry'>{icon} {record['description']}<br>"
                                 f"<span style='color:#334155'>{record['timestamp']}</span></div>",
                                 unsafe_allow_html=True)
                 with c2:
-                    if st.button("↩️", key=f"undo_{record['id']}"):
-                        res = st.session_state.undo_manager.undo(record["id"])
-                        msg = f"↩️ **Undo:** {res['message']}" if res["success"] else f"❌ {res['message']}"
-                        st.session_state.messages.append({"role":"assistant","content":msg})
+                    if st.button("⏪", key=f"undoto_{record['id']}", help="Undo everything up to and including this"):
+                        st.session_state.undo_to_target = record["id"]
                         st.rerun()
+
             if st.button("🗑️ Clear History", use_container_width=True):
-                st.session_state.undo_manager.clear_history(); st.rerun()
+                st.session_state.undo_manager.clear_history();
+                st.rerun()
+
+        # --- Undo-to confirmation ---
+        target_id = st.session_state.get("undo_to_target")
+        if target_id:
+            target_index = next((i for i, r in enumerate(history) if r["id"] == target_id), None)
+            if target_index is None:
+                st.session_state.undo_to_target = None
+            else:
+                count = target_index + 1
+                st.warning(f"⏪ This will undo **{count}** operation(s), back to: "
+                           f"*{history[target_index]['description']}*")
+                cc1, cc2 = st.columns(2)
+                with cc1:
+                    if st.button("✅ Confirm", key="confirm_undo_to", type="primary", use_container_width=True):
+                        res = st.session_state.undo_manager.undo_to(target_id)
+                        msg = f"⏪ **Undo to here:** {res['message']}"
+                        if res["failed"]:
+                            msg += "\n\n**Failed:**\n" + "\n".join(
+                                f"- {f['description']}: {f['message']}" for f in res["failed"])
+                        st.session_state.messages.append({"role": "assistant", "content": msg})
+                        st.session_state.undo_to_target = None
+                        st.rerun()
+                with cc2:
+                    if st.button("❌ Cancel", key="cancel_undo_to", use_container_width=True):
+                        st.session_state.undo_to_target = None
+                        st.rerun()
 
         st.divider()
 

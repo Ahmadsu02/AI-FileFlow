@@ -20,7 +20,8 @@ class Indexer:
 
     def __init__(self):
         self.index = None          # FAISS index
-        self.chunks = []           # list of {"text": ..., "source": ..., "chunk_id": ...}
+        self.chunks = []
+        self._next_id = 0
         self.embedding_model = None
         self._load_embedding_model()
 
@@ -112,17 +113,10 @@ class Indexer:
     # Build FAISS index from queued chunks
     # ============================================================
     def build_index(self):
-        """
-        Embeds all queued chunks and builds the FAISS index.
-        Must be called after index_document() / index_documents().
-        """
         try:
             import faiss
         except ImportError:
-            raise ImportError(
-                "faiss-cpu not installed.\n"
-                "Run: pip install faiss-cpu"
-            )
+            raise ImportError("faiss-cpu not installed.\nRun: pip install faiss-cpu")
 
         if not self.chunks:
             print("[!] No chunks to index. Add documents first.")
@@ -132,12 +126,106 @@ class Indexer:
 
         texts = [c["text"] for c in self.chunks]
         embeddings = self._embed(texts)
-
         dim = embeddings.shape[1]
-        self.index = faiss.IndexFlatL2(dim)
-        self.index.add(embeddings)
+
+        base_index = faiss.IndexFlatL2(dim)
+        self.index = faiss.IndexIDMap2(base_index)
+
+        ids = np.array([c["chunk_id"] for c in self.chunks], dtype="int64")
+        self.index.add_with_ids(embeddings, ids)
+
+        # Track the next available chunk_id for future incremental adds
+        self._next_id = int(ids.max()) + 1 if len(ids) > 0 else 0
 
         print(f"[+] FAISS index built: {self.index.ntotal} vectors, dim={dim}")
+
+    # ============================================================
+    # Incremental: add a single document to the existing index
+    # ============================================================
+    def add_document(self, text: str, source: str):
+        """
+        Embeds and adds chunks for ONE new file to the existing index,
+        without rebuilding or re-embedding anything else.
+        """
+        try:
+            import faiss
+        except ImportError:
+            raise ImportError("faiss-cpu not installed.")
+
+        if self.index is None:
+            # No index yet — fall back to full build
+            self.index_document(text, source)
+            self.build_index()
+            return
+
+        if not hasattr(self, "_next_id"):
+            existing_ids = [c["chunk_id"] for c in self.chunks]
+            self._next_id = (max(existing_ids) + 1) if existing_ids else 0
+
+        new_chunks_raw = self._split_text(text, source)
+        if not new_chunks_raw:
+            print(f"[!] No content to index for: {Path(source).name}")
+            return
+
+        new_chunks = []
+        new_ids = []
+        for chunk in new_chunks_raw:
+            chunk["chunk_id"] = self._next_id
+            new_chunks.append(chunk)
+            new_ids.append(self._next_id)
+            self._next_id += 1
+
+        texts = [c["text"] for c in new_chunks]
+        embeddings = self._embed(texts)
+        ids = np.array(new_ids, dtype="int64")
+
+        self.index.add_with_ids(embeddings, ids)
+        self.chunks.extend(new_chunks)
+
+        print(f"[+] Added {len(new_chunks)} chunk(s) from: {Path(source).name} "
+              f"(index now {self.index.ntotal} vectors)")
+
+    # ============================================================
+    # Incremental: remove all chunks belonging to a source path
+    # ============================================================
+    def remove_document(self, source: str):
+        """
+        Removes all chunks for the given source path from both
+        self.chunks and the FAISS index, using IndexIDMap2.remove_ids.
+        No re-embedding needed.
+        """
+        try:
+            import faiss
+        except ImportError:
+            raise ImportError("faiss-cpu not installed.")
+
+        source = str(source)
+        matching = [c for c in self.chunks if c["source"] == source]
+
+        if not matching:
+            print(f"[!] No indexed chunks found for: {Path(source).name}")
+            return
+
+        ids_to_remove = np.array([c["chunk_id"] for c in matching], dtype="int64")
+
+        if self.index is not None:
+            selector = faiss.IDSelectorBatch(ids_to_remove)
+            removed = self.index.remove_ids(selector)
+            print(f"[-] Removed {removed} vector(s) for: {Path(source).name}")
+
+        self.chunks = [c for c in self.chunks if c["source"] != source]
+
+    # ============================================================
+    # Incremental: update (remove old + add new) for a source path
+    # ============================================================
+    def update_document(self, text: str, source: str, old_source: str = None):
+        """
+        Updates the index for a file that was modified, renamed, or moved.
+        old_source: the previous path (if the path changed), otherwise
+                    defaults to `source`.
+        """
+        self.remove_document(old_source or source)
+        self.add_document(text, source)
 
     # ============================================================
     # Save index to disk
@@ -186,6 +274,8 @@ class Indexer:
             self.chunks = pickle.load(f)
 
         print(f"[+] Index loaded: {self.index.ntotal} vectors, {len(self.chunks)} chunks")
+        existing_ids = [c["chunk_id"] for c in self.chunks]
+        self._next_id = (max(existing_ids) + 1) if existing_ids else 0
         return True
 
     # ============================================================
