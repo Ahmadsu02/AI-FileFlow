@@ -54,8 +54,13 @@ MAX_RETRIEVED_CHUNKS = 5
 
 FAISS_INDEX_PATH = Path("data/faiss_index")
 
-SUPPORTED_EXTENSIONS = [".pdf", ".docx", ".txt", ".md"]
-
+SUPPORTED_EXTENSIONS = [
+    # Documents
+    ".pdf", ".docx", ".txt", ".md",
+    # Code files
+    ".py", ".js", ".ts", ".java", ".cpp", ".c", ".cs",
+    ".html", ".css", ".json", ".yaml", ".yml", ".xml", ".sql",
+]
 # ============================================================
 # 4. Security settings
 # ============================================================

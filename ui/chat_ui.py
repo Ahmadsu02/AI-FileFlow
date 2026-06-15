@@ -494,7 +494,7 @@ def format_tool_result(tool, output):
     if tool=="find_files_advanced":
         files=output.get("files",[]); msg=output.get("message","")
         if not files: return "🔍 No files found."
-        names="\n".join(f"  - {Path(p).name}" for p in files[:15])
+        names = "\n".join(f"📄 `{p}`" for p in files[:15])
         more=f"\n  ... and {len(files)-15} more" if len(files)>15 else ""
         return f"🔍 **{msg}**\n{names}{more}"
     if tool=="smart_rename":
@@ -505,6 +505,8 @@ def format_tool_result(tool, output):
     if tool=="preview_file":
         note = f"\n\n*... (showing first 2000 of {output.get('total_chars')} chars)*" if output.get("truncated") else ""
         return f"📄 **{output.get('name')}**\n\n```\n{output.get('content','')}\n```{note}"
+    if tool == "generate_readme":
+        return f"✅ README.md generated for `{output.get('folder')}`\n- **Path:** `{output.get('path')}`"
     return f"✅ {tool} completed."
 
 def format_plan_result(steps, state):
@@ -519,7 +521,43 @@ def format_plan_result(steps, state):
     else: parts.append("\n🎉 **Plan completed.**")
     return "\n".join(parts)
 
+# ============================================================
+# Incremental index helpers for single actions from the UI
+# ============================================================
+def _reindex_add_ui(path):
+    retriever = st.session_state.get("retriever")
+    if retriever is None:
+        return
+    try:
+        result = FileReader().read(path)
+        if result["success"] and result["text"]:
+            retriever.indexer.add_document(result["text"], str(path))
+            retriever.indexer.save()
+    except Exception as e:
+        print(f"[!] UI reindex add failed: {e}")
 
+def _reindex_remove_ui(path):
+    retriever = st.session_state.get("retriever")
+    if retriever is None:
+        return
+    try:
+        retriever.indexer.remove_document(str(path))
+        retriever.indexer.save()
+    except Exception as e:
+        print(f"[!] UI reindex remove failed: {e}")
+
+def _reindex_update_ui(old_path, new_path):
+    retriever = st.session_state.get("retriever")
+    if retriever is None:
+        return
+    try:
+        result = FileReader().read(new_path)
+        retriever.indexer.remove_document(str(old_path))
+        if result["success"] and result["text"]:
+            retriever.indexer.add_document(result["text"], str(new_path))
+        retriever.indexer.save()
+    except Exception as e:
+        print(f"[!] UI reindex update failed: {e}")
 # ============================================================
 # Execute action
 # ============================================================
@@ -542,29 +580,41 @@ def execute_action(action_result):
             path=params.get("path",str(DEFAULT_SANDBOX)); items=agent.list_folder(path)
             if not items: return f"📂 **{Path(path).name}** is empty."
             return f"📂 **Contents of {Path(path).name}:**\n\n"+"".join(f"{'📁' if i.is_dir() else '📄'} {i.name}\n" for i in items)
-        elif action=="move_file":
-            dst=agent.move_file(params["source"],params["destination"]); log_operation("move",params["source"],str(dst))
+        elif action == "move_file":
+            dst = agent.move_file(params["source"], params["destination"])
+            log_operation("move", params["source"], str(dst))
+            _reindex_update_ui(params["source"], dst)
             return f"✅ Moved **{Path(params['source']).name}** → `{dst}`"
-        elif action=="copy_file":
-            dst=agent.copy_file(params["source"],params["destination"]); log_operation("copy",params["source"],str(dst))
+        elif action == "copy_file":
+            dst = agent.copy_file(params["source"], params["destination"])
+            log_operation("copy", params["source"], str(dst))
+            _reindex_add_ui(dst)
             return f"✅ Copied **{Path(params['source']).name}** → `{dst}`"
         elif action=="delete_file":
             st.session_state.pending_delete=params.get("path","")
             return f"⚠️ **Confirm Delete:** `{Path(params.get('path','')).name}`?\n\nUse the buttons below."
-        elif action=="rename_file":
-            new=agent.rename_file(params["path"],params["new_name"]); log_operation("rename",params["path"],str(new))
+        elif action == "rename_file":
+            new = agent.rename_file(params["path"], params["new_name"])
+            log_operation("rename", params["path"], str(new))
+            _reindex_update_ui(params["path"], new)
             return f"✅ Renamed to **{new.name}**"
         elif action=="create_folder":
             f=agent.create_folder(params["path"]); log_operation("create_folder",str(f))
             return f"✅ Folder created: **{f.name}**"
-        elif action=="create_file":
-            f=agent.create_file(params["path"],params.get("content","")); log_operation("create_file",str(f))
+        elif action == "create_file":
+            f = agent.create_file(params["path"], params.get("content", ""))
+            log_operation("create_file", str(f))
+            _reindex_add_ui(f)
             return f"✅ File created: **{f.name}**"
-        elif action=="append_to_file":
-            f=agent.append_to_file(params["path"],params["content"]); log_operation("append",str(f))
+        elif action == "append_to_file":
+            f = agent.append_to_file(params["path"], params["content"])
+            log_operation("append", str(f))
+            _reindex_update_ui(f, f)
             return f"✅ Content appended to: **{Path(str(f)).name}**"
-        elif action=="overwrite_file":
-            f=agent.overwrite_file(params["path"],params["content"]); log_operation("overwrite",str(f))
+        elif action == "overwrite_file":
+            f = agent.overwrite_file(params["path"], params["content"])
+            log_operation("overwrite", str(f))
+            _reindex_update_ui(f, f)
             return f"✅ File overwritten: **{Path(str(f)).name}**"
         elif action=="batch_operation":
             result=agent.batch_operation(
@@ -587,6 +637,15 @@ def execute_action(action_result):
             if not files: return "🔍 No files found."
             names="\n".join(f"{'📁' if Path(p).is_dir() else '📄'} {Path(p).name}" for p in files[:15])
             more=f"\n... and {len(files)-15} more" if len(files)>15 else ""
+            return f"🔍 **Found {len(files)} file(s):**\n\n{names}{more}"
+        elif action == "find_files_windows":
+            files = agent.find_files_windows_search(
+                query=params["query"],
+                folder_path=params.get("folder_path", DEFAULT_SANDBOX)
+            )
+            if not files: return "🔍 No files found."
+            names = "\n".join(f"📄 `{p}`" for p in files[:15])
+            more = f"\n... and {len(files) - 15} more" if len(files) > 15 else ""
             return f"🔍 **Found {len(files)} file(s):**\n\n{names}{more}"
         elif action=="smart_rename":
             from rag.reader import FileReader as FR
@@ -613,10 +672,20 @@ def execute_action(action_result):
             result=agent.preview_file(params["path"])
             note=f"\n\n*... (showing first 2000 of {result['total_chars']} chars)*" if result["truncated"] else ""
             return f"📄 **{result['name']}**\n\n```\n{result['content']}\n```{note}"
-        elif action=="convert_pdf":
-            docx=agent.convert_pdf_to_docx(params["path"],params.get("output_path"))
-            log_operation("convert_pdf",params["path"],str(docx))
+        elif action == "convert_pdf":
+            docx = agent.convert_pdf_to_docx(params["path"], params.get("output_path"))
+            log_operation("convert_pdf", params["path"], str(docx))
+            _reindex_add_ui(docx)
             return f"✅ **PDF → Word:**\n- **From:** `{Path(params['path']).name}`\n- **To:** `{docx.name}`\n- **Saved in:** `{docx.parent}`"
+        elif action == "generate_readme":
+            readme = agent.generate_readme(params["folder_path"])
+            log_operation("generate_readme", params["folder_path"], str(readme))
+            _reindex_add_ui(readme)
+            return (
+                f"✅ **README.md Generated!**\n\n"
+                f"- **Project:** `{Path(params['folder_path']).name}`\n"
+                f"- **Saved to:** `{readme}`"
+            )
         elif action=="search_content":
             if not st.session_state.index_ready:
                 return "⚠️ No files indexed yet. Click **⚡ Index Files** in the sidebar first."
@@ -665,6 +734,7 @@ def handle_single_delete_confirmation():
                 path=st.session_state.pending_delete
                 st.session_state.file_agent.delete_file(path,confirmed=True)
                 log_operation("delete",path)
+                _reindex_remove_ui(path)
                 resp=f"🗑️ Deleted **{Path(path).name}** successfully."
             except Exception as e: resp=f"❌ Delete failed: {e}"
             st.session_state.messages.append({"role":"assistant","content":resp})

@@ -4,7 +4,6 @@ Splits documents into chunks and builds a FAISS vector index.
 Uses sentence-transformers for embeddings (runs fully locally).
 """
 
-import json
 import pickle
 import numpy as np
 from pathlib import Path
@@ -16,56 +15,45 @@ from config import (
 )
 
 
+# ============================================================
+# Singleton: load the embedding model once for the entire process
+# ============================================================
+_EMBEDDING_MODEL = None
+
+def _get_embedding_model():
+    global _EMBEDDING_MODEL
+    if _EMBEDDING_MODEL is None:
+        from sentence_transformers import SentenceTransformer
+        print("[*] Loading embedding model (all-MiniLM-L6-v2)...")
+        _EMBEDDING_MODEL = SentenceTransformer("all-MiniLM-L6-v2")
+        print("[+] Embedding model loaded.")
+    return _EMBEDDING_MODEL
+
+
 class Indexer:
 
     def __init__(self):
-        self.index = None          # FAISS index
-        self.chunks = []
+        self.index = None
+        self.chunks = []           # list of {"text", "source", "chunk_id"}
         self._next_id = 0
-        self.embedding_model = None
-        self._load_embedding_model()
-
-    # ============================================================
-    # Load embedding model (local, no API needed)
-    # ============================================================
-    def _load_embedding_model(self):
-        try:
-            from sentence_transformers import SentenceTransformer
-            print("[*] Loading embedding model (all-MiniLM-L6-v2)...")
-            self.embedding_model = SentenceTransformer("all-MiniLM-L6-v2")
-            print("[+] Embedding model loaded.")
-        except ImportError:
-            raise ImportError(
-                "sentence-transformers not installed.\n"
-                "Run: pip install sentence-transformers"
-            )
+        self.embedding_model = _get_embedding_model()
 
     # ============================================================
     # Split text into overlapping chunks
     # ============================================================
     def _split_text(self, text: str, source: str) -> list:
-        """
-        Splits text into chunks of CHUNK_SIZE characters
-        with CHUNK_OVERLAP overlap between chunks.
-        """
         chunks = []
         start = 0
-        chunk_id = 0
-
         while start < len(text):
             end = start + CHUNK_SIZE
             chunk_text = text[start:end].strip()
-
             if chunk_text:
                 chunks.append({
-                    "text": chunk_text,
-                    "source": source,
-                    "chunk_id": chunk_id
+                    "text":     chunk_text,
+                    "source":   source,
+                    "chunk_id": 0   # assigned later by caller
                 })
-                chunk_id += 1
-
             start += CHUNK_SIZE - CHUNK_OVERLAP
-
         return chunks
 
     # ============================================================
@@ -74,20 +62,20 @@ class Indexer:
     def _embed(self, texts: list) -> np.ndarray:
         embeddings = self.embedding_model.encode(
             texts,
-            show_progress_bar=True,
+            show_progress_bar=False,
+            batch_size=32,
             convert_to_numpy=True
         )
         return embeddings.astype("float32")
 
     # ============================================================
-    # Index a single document
+    # Index a single document (queues for build_index)
     # ============================================================
     def index_document(self, text: str, source: str):
-        """
-        Adds a single document to the index.
-        Call build_index() after adding all documents.
-        """
         new_chunks = self._split_text(text, source)
+        for chunk in new_chunks:
+            chunk["chunk_id"] = self._next_id
+            self._next_id += 1
         self.chunks.extend(new_chunks)
         print(f"[+] Queued {len(new_chunks)} chunks from: {Path(source).name}")
 
@@ -95,10 +83,6 @@ class Indexer:
     # Index multiple documents from reader results
     # ============================================================
     def index_documents(self, reader_results: list):
-        """
-        Takes a list of results from FileReader.read_folder()
-        and queues all successful ones for indexing.
-        """
         count = 0
         for result in reader_results:
             if result["success"] and result["text"]:
@@ -106,11 +90,10 @@ class Indexer:
                 count += 1
             else:
                 print(f"[!] Skipped: {result['name']} — {result.get('error', 'empty')}")
-
         print(f"\n[*] Total documents queued: {count}")
 
     # ============================================================
-    # Build FAISS index from queued chunks
+    # Build FAISS index from queued chunks (always IndexIDMap2)
     # ============================================================
     def build_index(self):
         try:
@@ -124,17 +107,15 @@ class Indexer:
 
         print(f"\n[*] Building FAISS index for {len(self.chunks)} chunks...")
 
-        texts = [c["text"] for c in self.chunks]
+        texts      = [c["text"] for c in self.chunks]
         embeddings = self._embed(texts)
-        dim = embeddings.shape[1]
+        dim        = embeddings.shape[1]
 
         base_index = faiss.IndexFlatL2(dim)
         self.index = faiss.IndexIDMap2(base_index)
 
         ids = np.array([c["chunk_id"] for c in self.chunks], dtype="int64")
         self.index.add_with_ids(embeddings, ids)
-
-        # Track the next available chunk_id for future incremental adds
         self._next_id = int(ids.max()) + 1 if len(ids) > 0 else 0
 
         print(f"[+] FAISS index built: {self.index.ntotal} vectors, dim={dim}")
@@ -143,24 +124,15 @@ class Indexer:
     # Incremental: add a single document to the existing index
     # ============================================================
     def add_document(self, text: str, source: str):
-        """
-        Embeds and adds chunks for ONE new file to the existing index,
-        without rebuilding or re-embedding anything else.
-        """
         try:
             import faiss
         except ImportError:
             raise ImportError("faiss-cpu not installed.")
 
         if self.index is None:
-            # No index yet — fall back to full build
             self.index_document(text, source)
             self.build_index()
             return
-
-        if not hasattr(self, "_next_id"):
-            existing_ids = [c["chunk_id"] for c in self.chunks]
-            self._next_id = (max(existing_ids) + 1) if existing_ids else 0
 
         new_chunks_raw = self._split_text(text, source)
         if not new_chunks_raw:
@@ -168,17 +140,15 @@ class Indexer:
             return
 
         new_chunks = []
-        new_ids = []
+        new_ids    = []
         for chunk in new_chunks_raw:
             chunk["chunk_id"] = self._next_id
             new_chunks.append(chunk)
             new_ids.append(self._next_id)
             self._next_id += 1
 
-        texts = [c["text"] for c in new_chunks]
-        embeddings = self._embed(texts)
-        ids = np.array(new_ids, dtype="int64")
-
+        embeddings = self._embed([c["text"] for c in new_chunks])
+        ids        = np.array(new_ids, dtype="int64")
         self.index.add_with_ids(embeddings, ids)
         self.chunks.extend(new_chunks)
 
@@ -189,17 +159,12 @@ class Indexer:
     # Incremental: remove all chunks belonging to a source path
     # ============================================================
     def remove_document(self, source: str):
-        """
-        Removes all chunks for the given source path from both
-        self.chunks and the FAISS index, using IndexIDMap2.remove_ids.
-        No re-embedding needed.
-        """
         try:
             import faiss
         except ImportError:
             raise ImportError("faiss-cpu not installed.")
 
-        source = str(source)
+        source   = str(source)
         matching = [c for c in self.chunks if c["source"] == source]
 
         if not matching:
@@ -210,7 +175,7 @@ class Indexer:
 
         if self.index is not None:
             selector = faiss.IDSelectorBatch(ids_to_remove)
-            removed = self.index.remove_ids(selector)
+            removed  = self.index.remove_ids(selector)
             print(f"[-] Removed {removed} vector(s) for: {Path(source).name}")
 
         self.chunks = [c for c in self.chunks if c["source"] != source]
@@ -219,11 +184,6 @@ class Indexer:
     # Incremental: update (remove old + add new) for a source path
     # ============================================================
     def update_document(self, text: str, source: str, old_source: str = None):
-        """
-        Updates the index for a file that was modified, renamed, or moved.
-        old_source: the previous path (if the path changed), otherwise
-                    defaults to `source`.
-        """
         self.remove_document(old_source or source)
         self.add_document(text, source)
 
@@ -231,7 +191,6 @@ class Indexer:
     # Save index to disk
     # ============================================================
     def save(self, path: Path = None):
-        """Save FAISS index + chunks metadata to disk."""
         try:
             import faiss
         except ImportError:
@@ -239,44 +198,88 @@ class Indexer:
 
         save_path = Path(path or FAISS_INDEX_PATH)
         save_path.mkdir(parents=True, exist_ok=True)
-
-        # Save FAISS index
         faiss.write_index(self.index, str(save_path / "index.faiss"))
-
-        # Save chunks metadata
         with open(save_path / "chunks.pkl", "wb") as f:
             pickle.dump(self.chunks, f)
-
         print(f"[+] Index saved to: {save_path}")
 
     # ============================================================
-    # Load index from disk
+    # Load index from disk — auto-upgrade to IndexIDMap2 if needed
     # ============================================================
     def load(self, path: Path = None):
-        """Load FAISS index + chunks metadata from disk."""
         try:
             import faiss
         except ImportError:
             raise ImportError("faiss-cpu not installed.")
 
-        load_path = Path(path or FAISS_INDEX_PATH)
-
-        index_file = load_path / "index.faiss"
+        load_path   = Path(path or FAISS_INDEX_PATH)
+        index_file  = load_path / "index.faiss"
         chunks_file = load_path / "chunks.pkl"
 
         if not index_file.exists() or not chunks_file.exists():
             print("[!] No saved index found. Build one first.")
             return False
 
-        self.index = faiss.read_index(str(index_file))
+        loaded = faiss.read_index(str(index_file))
 
         with open(chunks_file, "rb") as f:
             self.chunks = pickle.load(f)
 
-        print(f"[+] Index loaded: {self.index.ntotal} vectors, {len(self.chunks)} chunks")
-        existing_ids = [c["chunk_id"] for c in self.chunks]
-        self._next_id = (max(existing_ids) + 1) if existing_ids else 0
+        # ── Auto-upgrade: if the saved index is a plain IndexFlatL2
+        #    (old format), wrap it in IndexIDMap2 and re-add with IDs.
+        #    This prevents crashes when calling add_with_ids / remove_ids.
+        if not isinstance(loaded, faiss.IndexIDMap2):
+            print("[*] Old index format detected — upgrading to IndexIDMap2...")
+            dim        = loaded.d
+            # Re-embed from chunks (no disk I/O for files, just re-embed text)
+            texts      = [c["text"] for c in self.chunks]
+            embeddings = self._embed(texts)
+            base       = faiss.IndexFlatL2(dim)
+            self.index = faiss.IndexIDMap2(base)
+            # Assign fresh sequential IDs if chunk_ids are all 0 (old format)
+            existing_ids = [c["chunk_id"] for c in self.chunks]
+            if len(set(existing_ids)) == 1:  # all same → old per-file numbering
+                for i, chunk in enumerate(self.chunks):
+                    chunk["chunk_id"] = i
+                existing_ids = list(range(len(self.chunks)))
+            ids = np.array(existing_ids, dtype="int64")
+            self.index.add_with_ids(embeddings, ids)
+            self._next_id = int(ids.max()) + 1 if len(ids) > 0 else 0
+            # Save the upgraded index back to disk
+            self.save(load_path)
+            print(f"[+] Index upgraded and saved: {self.index.ntotal} vectors")
+        else:
+            self.index    = loaded
+            existing_ids  = [c["chunk_id"] for c in self.chunks]
+            self._next_id = (max(existing_ids) + 1) if existing_ids else 0
+            print(f"[+] Index loaded: {self.index.ntotal} vectors, {len(self.chunks)} chunks")
+
         return True
+
+    # ============================================================
+    # Search: return top-k chunks with their source paths
+    # ============================================================
+    def search(self, query: str, top_k: int = 5) -> list:
+        if not self.is_ready():
+            return []
+
+        query_vec          = self._embed([query])
+        distances, indices = self.index.search(query_vec, top_k)
+        id_to_chunk        = {c["chunk_id"]: c for c in self.chunks}
+
+        results = []
+        for dist, idx in zip(distances[0], indices[0]):
+            if idx == -1:
+                continue
+            chunk = id_to_chunk.get(int(idx))
+            if chunk:
+                results.append({
+                    "text":   chunk["text"],
+                    "source": chunk["source"],
+                    "path":   chunk["source"],
+                    "score":  float(dist),
+                })
+        return results
 
     # ============================================================
     # Check if index is ready
@@ -290,10 +293,10 @@ class Indexer:
     def get_stats(self) -> dict:
         sources = list(set(c["source"] for c in self.chunks))
         return {
-            "total_chunks": len(self.chunks),
+            "total_chunks":    len(self.chunks),
             "total_documents": len(sources),
-            "indexed_files": [Path(s).name for s in sources],
-            "index_ready": self.is_ready()
+            "indexed_files":   [Path(s).name for s in sources],
+            "index_ready":     self.is_ready()
         }
 
 
@@ -306,39 +309,35 @@ if __name__ == "__main__":
 
     ensure_sandbox_exists()
 
-    # Create test files
     (DEFAULT_SANDBOX / "doc1.txt").write_text(
         "AI-FileFlow is a smart file manager. "
-        "It uses Claude API to understand natural language commands. "
-        "You can move, copy, delete and search files using plain text.",
+        "It uses Claude API to understand natural language commands.",
         encoding="utf-8"
     )
     (DEFAULT_SANDBOX / "doc2.txt").write_text(
         "The RAG system allows you to chat with your documents. "
-        "It splits files into chunks, embeds them, and uses FAISS for search. "
-        "Results are sent to Claude for a final answer.",
+        "It splits files into chunks, embeds them, and uses FAISS for search.",
         encoding="utf-8"
     )
 
-    # Read files
-    reader = FileReader()
+    reader  = FileReader()
     results = reader.read_folder(DEFAULT_SANDBOX)
 
-    # Index
     indexer = Indexer()
     indexer.index_documents(results)
     indexer.build_index()
-
-    # Save
     indexer.save()
 
-    # Stats
-    stats = indexer.get_stats()
-    print(f"\n[STATS]")
-    print(f"  Total chunks   : {stats['total_chunks']}")
-    print(f"  Total documents: {stats['total_documents']}")
-    print(f"  Files indexed  : {stats['indexed_files']}")
+    hits = indexer.search("smart file manager", top_k=3)
+    print("\n[SEARCH RESULTS]")
+    for h in hits:
+        print(f"  path : {h['path']}")
+        print(f"  score: {h['score']:.4f}")
+        print(f"  text : {h['text'][:80]}")
+        print()
 
-    # Cleanup test files
+    stats = indexer.get_stats()
+    print(f"[STATS] {stats['total_chunks']} chunks, {stats['total_documents']} files")
+
     (DEFAULT_SANDBOX / "doc1.txt").unlink()
     (DEFAULT_SANDBOX / "doc2.txt").unlink()

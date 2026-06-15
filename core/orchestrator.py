@@ -180,7 +180,16 @@ AVAILABLE TOOLS (used in both modes)
     - "rename all files based on their content" → use batch smart_rename with multi_step plan
     NOTE: Only works on supported file types: .pdf, .docx, .txt, .md
 
-15. convert_pdf
+15. find_files_windows
+    params: { "query": "<filename keyword>", "folder_path": "<optional>" }
+    returns: { "files": [...], "count": N, "message": "..." }
+    Use this for fast filename search when the user wants to find files by name quickly.
+    Examples:
+    - "find files with 'invoice' in the name fast"
+    - "search for report files"
+    Prefer this over find_files_advanced for pure name-based searches.
+
+16. convert_pdf
     params: { "path": "<pdf file path>", "output_path": "<optional: destination .docx path>" }
     returns: { "path": "<created docx path>", "original": "<pdf name>", "output": "<docx name>" }
     Use this when the user wants to convert a PDF file to a Word document (.docx).
@@ -190,7 +199,7 @@ AVAILABLE TOOLS (used in both modes)
     - "convert all PDFs to Word" → use multi_step: find_files_advanced then loop convert_pdf
     NOTE: Output is saved next to the PDF with .docx extension unless output_path is given.
 
-16. preview_file
+17. preview_file
     params: { "path": "<file path>" }
     returns: { "path": "<file path>", "content": "<text content>", "name": "<filename>" }
     Use this when the user wants to see/read/view the content of a file.
@@ -200,7 +209,19 @@ AVAILABLE TOOLS (used in both modes)
     - "read invoice.txt"
     Supported types: .txt, .md, .pdf, .docx
 
-17. unknown
+18. generate_readme
+    params: { "folder_path": "<project folder path>" }
+    returns: { "path": "<readme path>", "folder": "<folder name>" }
+    Use this when the user wants to generate a README.md for a project folder.
+    Claude will read ALL files recursively inside the folder and generate
+    a professional README.md based on the actual code and content.
+    Examples:
+    - "generate README for my project in Projects/MyApp"
+    - "create a README for the folder WebApp"
+    - "write documentation for this project"
+    NOTE: README.md will be saved inside the project folder automatically.
+
+19. unknown
     params: {}
     Use this when you cannot understand the request.
 ================================================================
@@ -355,11 +376,11 @@ class Orchestrator:
         })
 
         try:
-            # Single call to the multi-provider chain.
-            # If Anthropic fails, this transparently retries with Groq, then Ollama.
+            # Keep only the last 10 messages to avoid slow API calls
+            trimmed_history = self.conversation_history[-10:]
             raw_text = self.llm.chat(
                 system=self.system_prompt,
-                messages=self.conversation_history,
+                messages=trimmed_history,
                 max_tokens=MAX_TOKENS,
             ).strip()
 

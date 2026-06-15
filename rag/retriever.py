@@ -32,35 +32,34 @@ class Retriever:
     # Search: find top-k relevant chunks
     # ============================================================
     def search(self, query: str, top_k: int = None) -> list:
-        """
-        Embeds the query and searches the FAISS index.
-        Returns a list of the most relevant chunks with scores.
-        """
         if not self.indexer.is_ready():
             return []
 
         top_k = top_k or MAX_RETRIEVED_CHUNKS
 
-        # Embed the query using the same model as indexer
         query_embedding = self.indexer.embedding_model.encode(
             [query],
             convert_to_numpy=True
         ).astype("float32")
 
-        # Search FAISS index
         distances, indices = self.indexer.index.search(query_embedding, top_k)
+
+        # Build lookup by chunk_id (not list position)
+        id_to_chunk = {c["chunk_id"]: c for c in self.indexer.chunks}
 
         results = []
         for dist, idx in zip(distances[0], indices[0]):
             if idx == -1:
                 continue
-            chunk = self.indexer.chunks[idx]
+            chunk = id_to_chunk.get(int(idx))
+            if chunk is None:
+                continue
             results.append({
-                "text": chunk["text"],
-                "source": chunk["source"],                       # full path
-                "source_name": Path(chunk["source"]).name,       # filename only
-                "chunk_id": chunk["chunk_id"],
-                "score": float(dist)   # lower = more similar in L2
+                "text":        chunk["text"],
+                "source":      chunk["source"],
+                "source_name": Path(chunk["source"]).name,
+                "chunk_id":    chunk["chunk_id"],
+                "score":       float(dist)
             })
 
         return results
