@@ -7,8 +7,10 @@ import streamlit as st
 import sys
 from pathlib import Path
 import logging
-logging.getLogger("transformers").setLevel(logging.ERROR)
+import time
 
+logging.getLogger("transformers").setLevel(logging.ERROR)
+SYNC_INTERVAL_SECONDS = 10
 sys.path.append(str(Path(__file__).parent.parent))
 
 from config import (
@@ -38,139 +40,243 @@ st.set_page_config(
 # ============================================================
 st.markdown("""
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
 
-html, body, .stApp { background-color: #080c14 !important; color: #e2e8f0; font-family: 'Inter', sans-serif; }
-[data-testid="stSidebar"] { background: #0d1117 !important; border-right: 1px solid #1e2a3a !important; }
-::-webkit-scrollbar { width: 6px; }
-::-webkit-scrollbar-track { background: #0d1117; }
-::-webkit-scrollbar-thumb { background: #2d3a4a; border-radius: 3px; }
-
-#particles-canvas {
-    position: fixed; top: 0; left: 0; width: 100%; height: 100%;
-    pointer-events: none; z-index: 0; opacity: 0.4;
+/* ── Base ── */
+html, body, .stApp {
+    background: #0f0d1a !important;
+    color: #ddd8f0;
+    font-family: 'Inter', sans-serif;
 }
 
+/* ── Sidebar ── */
+[data-testid="stSidebar"] {
+    background: #13101f !important;
+    border-right: 1px solid #251f3d !important;
+}
+
+/* ── Scrollbar ── */
+::-webkit-scrollbar { width: 4px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: #3d3464; border-radius: 4px; }
+
+/* ── Particles canvas ── */
+#particles-canvas {
+    position: fixed; top: 0; left: 0;
+    width: 100%; height: 100%;
+    pointer-events: none; z-index: 0; opacity: 0.35;
+}
+
+/* ── Intro page ── */
 .intro-wrapper {
     position: relative; z-index: 1;
     min-height: 90vh; display: flex; align-items: center;
     justify-content: center; flex-direction: column;
-    gap: 40px; padding: 40px 20px;
+    gap: 36px; padding: 60px 20px;
 }
 .intro-logo {
-    font-size: 72px;
-    filter: drop-shadow(0 0 30px #6366f1aa);
-    animation: pulse-glow 3s ease-in-out infinite;
+    font-size: 80px;
+    filter: drop-shadow(0 0 40px #7c6af780);
+    animation: float-glow 4s ease-in-out infinite;
 }
-@keyframes pulse-glow {
-    0%, 100% { filter: drop-shadow(0 0 20px #6366f1aa); }
-    50%       { filter: drop-shadow(0 0 50px #818cf8cc); }
+@keyframes float-glow {
+    0%, 100% { transform: translateY(0);   filter: drop-shadow(0 0 24px #7c6af780); }
+    50%       { transform: translateY(-8px); filter: drop-shadow(0 0 56px #a78bfaaa); }
 }
 .intro-title {
-    font-size: 56px; font-weight: 700; text-align: center;
-    background: linear-gradient(135deg, #818cf8, #a78bfa, #60a5fa);
-    -webkit-background-clip: text; -webkit-text-fill-color: transparent;
-    background-clip: text;
-    animation: fade-in-up 0.8s ease both;
+    font-size: 52px; font-weight: 700; text-align: center; letter-spacing: -1px;
+    background: linear-gradient(135deg, #a78bfa 0%, #c4b5fd 40%, #818cf8 80%, #60a5fa 100%);
+    -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text;
+    animation: fade-up 0.7s ease both;
 }
 .intro-subtitle {
-    font-size: 18px; color: #64748b; text-align: center;
-    animation: fade-in-up 0.8s 0.2s ease both;
+    font-size: 16px; color: #5a5272; text-align: center; letter-spacing: 0.02em;
+    animation: fade-up 0.7s 0.15s ease both;
 }
-@keyframes fade-in-up {
-    from { opacity: 0; transform: translateY(20px); }
+@keyframes fade-up {
+    from { opacity: 0; transform: translateY(16px); }
     to   { opacity: 1; transform: translateY(0); }
 }
 
+/* ── Idea bubbles ── */
 .bubbles-row {
-    display: flex; flex-wrap: wrap; gap: 12px;
-    justify-content: center; max-width: 720px;
-    animation: fade-in-up 0.8s 0.4s ease both;
+    display: flex; flex-wrap: wrap; gap: 10px;
+    justify-content: center; max-width: 700px;
+    animation: fade-up 0.7s 0.3s ease both;
 }
 .bubble {
-    background: #0d1f35; border: 1px solid #1e3a5f;
-    border-radius: 24px; padding: 10px 20px;
-    font-size: 13px; color: #93c5fd;
-    white-space: nowrap; transition: all 0.25s ease;
+    background: rgba(124, 106, 247, 0.08);
+    border: 1px solid rgba(124, 106, 247, 0.25);
+    border-radius: 999px; padding: 9px 18px;
+    font-size: 13px; color: #a78bfa; white-space: nowrap;
+    cursor: default; transition: all 0.2s ease;
 }
 .bubble:hover {
-    background: #1e3a5f; border-color: #60a5fa;
-    box-shadow: 0 0 18px #3b82f640; transform: translateY(-2px);
+    background: rgba(124, 106, 247, 0.18);
+    border-color: rgba(167, 139, 250, 0.5);
+    box-shadow: 0 0 20px rgba(124, 106, 247, 0.2);
+    transform: translateY(-2px);
 }
 
+/* ── Chat header ── */
 .chat-header {
-    display: flex; align-items: center; gap: 12px;
-    padding: 16px 0 8px 0; border-bottom: 1px solid #1e2a3a; margin-bottom: 16px;
+    display: flex; align-items: center; gap: 14px;
+    padding: 20px 0 12px 0;
+    border-bottom: 1px solid #1e1a33;
+    margin-bottom: 20px;
 }
 .chat-title {
-    font-size: 22px; font-weight: 700;
-    background: linear-gradient(135deg, #818cf8, #60a5fa);
+    font-size: 20px; font-weight: 600; letter-spacing: -0.3px;
+    background: linear-gradient(135deg, #a78bfa, #818cf8);
     -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text;
 }
-.chat-badge     { background:#0f2a1f; color:#34d399; border:1px solid #064e3b; border-radius:20px; padding:3px 10px; font-size:11px; font-weight:600; }
-.chat-badge-off { background:#2a0f0f; color:#f87171; border:1px solid #7f1d1d; border-radius:20px; padding:3px 10px; font-size:11px; font-weight:600; }
-
-[data-testid="stChatMessage"] {
-    background: #0d1520 !important; border: 1px solid #1e2a3a !important;
-    border-radius: 16px !important; padding: 14px 18px !important;
-    margin-bottom: 10px !important; animation: msg-in 0.3s ease;
-    box-shadow: 0 2px 12px #00000030;
+.chat-badge {
+    background: rgba(16, 185, 129, 0.1); color: #34d399;
+    border: 1px solid rgba(16, 185, 129, 0.25);
+    border-radius: 999px; padding: 3px 12px;
+    font-size: 11px; font-weight: 600; letter-spacing: 0.03em;
 }
-@keyframes msg-in {
-    from { opacity: 0; transform: translateY(8px); }
+.chat-badge-off {
+    background: rgba(239, 68, 68, 0.1); color: #f87171;
+    border: 1px solid rgba(239, 68, 68, 0.25);
+    border-radius: 999px; padding: 3px 12px;
+    font-size: 11px; font-weight: 600; letter-spacing: 0.03em;
+}
+
+/* ── Chat messages ── */
+[data-testid="stChatMessage"] {
+    background: #17142a !important;
+    border: 1px solid #231f3a !important;
+    border-radius: 18px !important;
+    padding: 18px 22px !important;
+    margin-bottom: 12px !important;
+    animation: msg-slide 0.25s ease;
+    box-shadow: 0 4px 24px rgba(0,0,0,0.25);
+}
+@keyframes msg-slide {
+    from { opacity: 0; transform: translateY(10px); }
     to   { opacity: 1; transform: translateY(0); }
 }
 
+/* user bubble accent */
+[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) {
+    background: linear-gradient(135deg, #1a1535 0%, #1e1640 100%) !important;
+    border-color: #352d5a !important;
+}
+
+/* ── Chat input ── */
 [data-testid="stChatInput"] textarea {
-    background: #0d1520 !important; border: 1px solid #2d3a4a !important;
-    border-radius: 14px !important; color: #e2e8f0 !important;
-    transition: border-color 0.3s, box-shadow 0.3s !important;
+    background: #17142a !important;
+    border: 1px solid #2d2748 !important;
+    border-radius: 16px !important;
+    color: #ddd8f0 !important;
+    font-size: 14px !important;
+    transition: border-color 0.25s, box-shadow 0.25s !important;
 }
 [data-testid="stChatInput"] textarea:focus {
-    border-color: #6366f1 !important;
-    box-shadow: 0 0 0 3px #6366f120, 0 0 20px #6366f130 !important;
+    border-color: #7c6af7 !important;
+    box-shadow: 0 0 0 3px rgba(124,106,247,0.12), 0 0 24px rgba(124,106,247,0.1) !important;
 }
+[data-testid="stChatInput"] textarea::placeholder { color: #4a4268 !important; }
 
-.plan-step { background:#0d1520; border:1px solid #1e2a3a; border-radius:10px; padding:10px 14px; margin:5px 0; font-size:13px; }
-.plan-step-done    { border-left:3px solid #10b981; }
-.plan-step-pending { border-left:3px solid #f59e0b; }
-.plan-step-future  { border-left:3px solid #334155; opacity:0.6; }
+/* ── Plan steps ── */
+.plan-step {
+    background: #17142a; border: 1px solid #231f3a;
+    border-radius: 12px; padding: 10px 16px;
+    margin: 6px 0; font-size: 13px; line-height: 1.5;
+}
+.plan-step-done    { border-left: 3px solid #34d399; }
+.plan-step-pending { border-left: 3px solid #fbbf24; }
+.plan-step-future  { border-left: 3px solid #2d2748; opacity: 0.55; }
 
+/* ── Buttons ── */
 .stButton > button {
-    background: #0d1a2a !important; color: #94a3b8 !important;
-    border: 1px solid #1e2a3a !important; border-radius: 10px !important;
+    background: rgba(124, 106, 247, 0.06) !important;
+    color: #8b80c8 !important;
+    border: 1px solid #2a2448 !important;
+    border-radius: 12px !important;
     font-size: 12px !important; font-weight: 500 !important;
+    letter-spacing: 0.01em !important;
     transition: all 0.2s ease !important;
 }
 .stButton > button:hover {
-    background: #1e2a3a !important; color: #e2e8f0 !important;
-    border-color: #6366f1 !important; box-shadow: 0 0 12px #6366f130 !important;
+    background: rgba(124, 106, 247, 0.14) !important;
+    color: #c4b5fd !important;
+    border-color: rgba(124, 106, 247, 0.45) !important;
+    box-shadow: 0 0 16px rgba(124,106,247,0.15) !important;
+    transform: translateY(-1px) !important;
 }
 .stButton > button[kind="primary"] {
-    background: linear-gradient(135deg, #4f46e5, #6366f1) !important;
-    color: white !important; border-color: #6366f1 !important;
-    box-shadow: 0 0 20px #6366f150 !important;
+    background: linear-gradient(135deg, #5b45e0, #7c6af7) !important;
+    color: #fff !important;
+    border-color: transparent !important;
+    box-shadow: 0 4px 20px rgba(124,106,247,0.35) !important;
+}
+.stButton > button[kind="primary"]:hover {
+    background: linear-gradient(135deg, #6b55f0, #8c7af7) !important;
+    box-shadow: 0 6px 28px rgba(124,106,247,0.5) !important;
+    transform: translateY(-1px) !important;
 }
 
-.sidebar-title { font-size:11px; font-weight:600; letter-spacing:0.08em; color:#475569; text-transform:uppercase; margin:16px 0 8px 0; }
+/* ── Sidebar sections ── */
+.sidebar-title {
+    font-size: 10px; font-weight: 600;
+    letter-spacing: 0.1em; color: #3d3464;
+    text-transform: uppercase; margin: 20px 0 10px 0;
+}
+
+/* ── File tree ── */
 .file-tree-item {
-    display:flex; align-items:center; gap:6px; padding:4px 8px; border-radius:8px;
-    font-size:12px; font-family:'JetBrains Mono',monospace; color:#94a3b8; transition:background 0.15s;
+    display: flex; align-items: center; gap: 8px;
+    padding: 5px 10px; border-radius: 10px;
+    font-size: 12px; font-family: 'JetBrains Mono', monospace;
+    color: #6b6090; transition: all 0.15s ease; cursor: default;
 }
-.file-tree-item:hover { background:#0d1a2a; color:#e2e8f0; }
-.ft-folder { color:#a78bfa; } .ft-pdf { color:#f87171; }
-.ft-docx   { color:#60a5fa; } .ft-txt  { color:#86efac; } .ft-other { color:#64748b; }
+.file-tree-item:hover { background: rgba(124,106,247,0.08); color: #c4b5fd; }
+.ft-folder { color: #a78bfa; }
+.ft-pdf    { color: #f87171; }
+.ft-docx   { color: #60a5fa; }
+.ft-txt    { color: #86efac; }
+.ft-other  { color: #4a4268; }
 
+/* ── Log entries ── */
 .log-entry {
-    background:#0a0f1a; border-left:2px solid #4f46e5; padding:5px 10px; margin:3px 0;
-    border-radius:0 6px 6px 0; font-size:11px; font-family:'JetBrains Mono',monospace; color:#94a3b8;
+    background: rgba(124,106,247,0.05);
+    border-left: 2px solid #4a3f82;
+    padding: 6px 12px; margin: 4px 0;
+    border-radius: 0 8px 8px 0;
+    font-size: 11px; font-family: 'JetBrains Mono', monospace;
+    color: #6b6090; line-height: 1.5;
 }
-.badge-on  { background:#0f2a1f; color:#34d399; border:1px solid #064e3b; border-radius:20px; padding:3px 12px; font-size:12px; font-weight:600; }
-.badge-off { background:#2a0f0f; color:#f87171; border:1px solid #7f1d1d; border-radius:20px; padding:3px 12px; font-size:12px; font-weight:600; }
 
-.welcome-empty { text-align:center; padding:60px 20px; color:#475569; animation:fade-in-up 0.6s ease; }
-.welcome-empty h3 { color:#818cf8; font-size:20px; margin-bottom:8px; }
-.welcome-empty p  { font-size:14px; margin:4px 0; }
+/* ── Index badges ── */
+.badge-on {
+    display: inline-block;
+    background: rgba(16,185,129,0.1); color: #34d399;
+    border: 1px solid rgba(16,185,129,0.25);
+    border-radius: 999px; padding: 4px 14px;
+    font-size: 12px; font-weight: 600;
+}
+.badge-off {
+    display: inline-block;
+    background: rgba(239,68,68,0.1); color: #f87171;
+    border: 1px solid rgba(239,68,68,0.25);
+    border-radius: 999px; padding: 4px 14px;
+    font-size: 12px; font-weight: 600;
+}
+
+/* ── Welcome empty state ── */
+.welcome-empty {
+    text-align: center; padding: 80px 20px;
+    color: #3d3464; animation: fade-up 0.6s ease;
+}
+.welcome-empty h3 { color: #7c6af7; font-size: 22px; margin-bottom: 10px; font-weight: 600; }
+.welcome-empty p  { font-size: 14px; margin: 6px 0; color: #4a4268; }
+
+/* ── Streamlit misc cleanup ── */
+[data-testid="stMarkdownContainer"] p { line-height: 1.7; }
+.stAlert { border-radius: 12px !important; }
+hr { border-color: #1e1a33 !important; margin: 12px 0 !important; }
 </style>
 
 <canvas id="particles-canvas"></canvas>
@@ -181,26 +287,37 @@ html, body, .stApp { background-color: #080c14 !important; color: #e2e8f0; font-
     const ctx = canvas.getContext('2d');
     let W = window.innerWidth, H = window.innerHeight;
     canvas.width = W; canvas.height = H;
-    window.addEventListener('resize', () => { W = canvas.width = window.innerWidth; H = canvas.height = window.innerHeight; });
-    const pts = Array.from({length:55}, () => ({
-        x:Math.random()*W, y:Math.random()*H,
-        vx:(Math.random()-0.5)*0.4, vy:(Math.random()-0.5)*0.4,
-        r:Math.random()*1.5+0.5
+    window.addEventListener('resize', () => {
+        W = canvas.width = window.innerWidth;
+        H = canvas.height = window.innerHeight;
+    });
+    const COLOR = '139, 124, 248';
+    const pts = Array.from({length: 45}, () => ({
+        x: Math.random() * W, y: Math.random() * H,
+        vx: (Math.random() - 0.5) * 0.3,
+        vy: (Math.random() - 0.5) * 0.3,
+        r: Math.random() * 1.2 + 0.4
     }));
     function draw() {
-        ctx.clearRect(0,0,W,H);
+        ctx.clearRect(0, 0, W, H);
         pts.forEach(p => {
-            p.x+=p.vx; p.y+=p.vy;
-            if(p.x<0||p.x>W) p.vx*=-1;
-            if(p.y<0||p.y>H) p.vy*=-1;
-            ctx.beginPath(); ctx.arc(p.x,p.y,p.r,0,Math.PI*2);
-            ctx.fillStyle='#6366f1'; ctx.fill();
+            p.x += p.vx; p.y += p.vy;
+            if (p.x < 0 || p.x > W) p.vx *= -1;
+            if (p.y < 0 || p.y > H) p.vy *= -1;
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+            ctx.fillStyle = `rgba(${COLOR}, 0.6)`;
+            ctx.fill();
         });
-        pts.forEach((a,i) => pts.slice(i+1).forEach(b => {
-            const d=Math.hypot(a.x-b.x,a.y-b.y);
-            if(d<120){
-                ctx.beginPath(); ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y);
-                ctx.strokeStyle=`rgba(99,102,241,${0.15*(1-d/120)})`; ctx.lineWidth=0.5; ctx.stroke();
+        pts.forEach((a, i) => pts.slice(i + 1).forEach(b => {
+            const d = Math.hypot(a.x - b.x, a.y - b.y);
+            if (d < 130) {
+                ctx.beginPath();
+                ctx.moveTo(a.x, a.y);
+                ctx.lineTo(b.x, b.y);
+                ctx.strokeStyle = `rgba(${COLOR}, ${0.12 * (1 - d / 130)})`;
+                ctx.lineWidth = 0.6;
+                ctx.stroke();
             }
         }));
         requestAnimationFrame(draw);
@@ -210,7 +327,21 @@ html, body, .stApp { background-color: #080c14 !important; color: #e2e8f0; font-
 </script>
 """, unsafe_allow_html=True)
 
-
+def maybe_auto_sync_index():
+    idx  = st.session_state.indexer
+    now  = time.time()
+    last = st.session_state.get("_last_sync_time", 0)
+    if now - last < SYNC_INTERVAL_SECONDS:
+        return
+    st.session_state._last_sync_time = now
+    try:
+        summary = idx.sync_with_folder(DEFAULT_SANDBOX)
+        st.session_state.retriever   = Retriever(idx)
+        st.session_state.index_ready = idx.is_ready()
+        if summary["added"] or summary["updated"] or summary["removed"]:
+            print(f"[*] Background sync: {summary}")
+    except Exception as e:
+        print(f"[!] Background sync failed (non-fatal): {e}")
 # ============================================================
 # Session state
 # ============================================================
@@ -242,30 +373,16 @@ def init_session():
             retriever_provider=lambda: st.session_state.retriever,
         )
 
-    # --- Auto-index on first launch ---
-    if not st.session_state.get("_auto_indexed", False):
-        st.session_state._auto_indexed = True
-        from config import FAISS_INDEX_PATH
-        idx = st.session_state.indexer
-        try:
-            if idx.load(FAISS_INDEX_PATH):
-                st.session_state.retriever = Retriever(idx)
-                st.session_state.index_ready = True
-                print("[*] Loaded existing index from disk.")
-            else:
-                reader = FileReader()
-                results = reader.read_folder(DEFAULT_SANDBOX)
-                successful = [r for r in results if r["success"]]
-                if successful:
-                    idx.index_documents(results)
-                    idx.build_index()
-                    idx.save()
-                    st.session_state.retriever = Retriever(idx)
-                    st.session_state.index_ready = True
-                    print(f"[*] Built initial index: {len(successful)} file(s).")
-        except Exception as e:
-            print(f"[!] Auto-index failed (non-fatal): {e}")
+        # --- Load saved index once, then keep it in sync on every rerun ---
+        if not st.session_state.get("_index_loaded", False):
+            st.session_state._index_loaded = True
+            from config import FAISS_INDEX_PATH
+            try:
+                st.session_state.indexer.load(FAISS_INDEX_PATH)
+            except Exception as e:
+                print(f"[!] Index load failed (non-fatal): {e}")
 
+        maybe_auto_sync_index()
 
 # ============================================================
 # Intro page
@@ -345,19 +462,17 @@ def render_sidebar():
 
         st.markdown("<div class='sidebar-title'>🔍 RAG Index</div>", unsafe_allow_html=True)
         if st.button("⚡ Index Files", use_container_width=True):
-            with st.spinner("Indexing..."):
+            with st.spinner("Syncing index..."):
                 try:
-                    reader = FileReader()
-                    results = reader.read_folder(DEFAULT_SANDBOX)
-                    successful = [r for r in results if r["success"]]
-                    if not successful:
-                        st.warning("No supported files found.")
+                    idx = st.session_state.indexer
+                    summary = idx.sync_with_folder(DEFAULT_SANDBOX)
+                    st.session_state.retriever = Retriever(idx)
+                    st.session_state.index_ready = idx.is_ready()
+                    if not (summary["added"] or summary["updated"] or summary["removed"]):
+                        st.info("Already up to date — nothing changed.")
                     else:
-                        idx = st.session_state.indexer
-                        idx.index_documents(results); idx.build_index(); idx.save()
-                        st.session_state.retriever = Retriever(idx)
-                        st.session_state.index_ready = True
-                        st.success(f"✅ {len(successful)} files indexed!")
+                        st.success(f"✅ +{summary['added']} new · ~{summary['updated']} updated · "
+                                   f"-{summary['removed']} removed ({summary['unchanged']} unchanged)")
                 except Exception as e:
                     st.error(f"Failed: {e}")
 
@@ -479,9 +594,9 @@ def format_tool_result(tool, output):
     if tool=="get_file_info":
         return (f"📄 **{output.get('name')}**\n- Size: `{output.get('size_kb')} KB`\n"
                 f"- Type: `{output.get('extension')}`\n- Location: `{output.get('parent')}`")
-    if tool=="search_content":
-        src=", ".join(f"`{s}`" for s in output.get("sources",[])) or "—"
-        return f"🔍 **Answer:** {output.get('answer','')}\n\n📎 **Sources:** {src}\n📊 Chunks: {output.get('chunks_used',0)}"
+    if tool == "search_content":
+        src = ", ".join(f"`{p}`" for p in output.get("file_paths", output.get("sources", []))) or "—"
+        return f"🔍 **Answer:** {output.get('answer', '')}\n\n📎 **Sources:** {src}\n📊 Chunks: {output.get('chunks_used', 0)}"
     if tool=="create_file":     return f"✅ File created: `{output.get('path')}`"
     if tool=="append_to_file":  return f"✅ Appended to: `{Path(output.get('path','')).name}`"
     if tool=="overwrite_file":  return f"✅ Overwritten: `{Path(output.get('path','')).name}`"
@@ -507,6 +622,8 @@ def format_tool_result(tool, output):
         return f"📄 **{output.get('name')}**\n\n```\n{output.get('content','')}\n```{note}"
     if tool == "generate_readme":
         return f"✅ README.md generated for `{output.get('folder')}`\n- **Path:** `{output.get('path')}`"
+    if tool == "search_content":
+        return f"🔍 **Answer:** {output.get('answer', '')}"
     return f"✅ {tool} completed."
 
 def format_plan_result(steps, state):
@@ -585,6 +702,11 @@ def execute_action(action_result):
             log_operation("move", params["source"], str(dst))
             _reindex_update_ui(params["source"], dst)
             return f"✅ Moved **{Path(params['source']).name}** → `{dst}`"
+        elif action == "search_content":
+            if not st.session_state.index_ready:
+                return "⚠️ No files indexed yet. Click **⚡ Index Files** in the sidebar first."
+            result = st.session_state.retriever.ask(params.get("query", ""))
+            return f"🔍 **Answer:**\n\n{result['answer']}"
         elif action == "copy_file":
             dst = agent.copy_file(params["source"], params["destination"])
             log_operation("copy", params["source"], str(dst))
@@ -686,11 +808,11 @@ def execute_action(action_result):
                 f"- **Project:** `{Path(params['folder_path']).name}`\n"
                 f"- **Saved to:** `{readme}`"
             )
-        elif action=="search_content":
+        elif action == "search_content":
             if not st.session_state.index_ready:
                 return "⚠️ No files indexed yet. Click **⚡ Index Files** in the sidebar first."
-            result=st.session_state.retriever.ask(params.get("query",""))
-            src=", ".join(f"`{s}`" for s in result["sources"]) or "unknown"
+            result = st.session_state.retriever.ask(params.get("query", ""))
+            src = ", ".join(f"`{p}`" for p in result["file_paths"]) or "unknown"
             return f"🔍 **Answer:**\n\n{result['answer']}\n\n📎 **Sources:** {src}\n📊 Chunks: {result['chunks_used']}"
         elif action=="error": return f"❌ **Error:** {message}"
         else: return f"🤔 {message or 'Could not understand. Please try again.'}"
@@ -788,18 +910,14 @@ def render_quick_actions():
                     st.session_state.orchestrator.reset()
                     st.rerun()
                 elif label == "Index files":
-                    with st.spinner("Indexing..."):
+                    with st.spinner("Syncing index..."):
                         try:
-                            reader = FileReader()
-                            results = reader.read_folder(DEFAULT_SANDBOX)
-                            successful = [r for r in results if r["success"]]
-                            if successful:
-                                idx = st.session_state.indexer
-                                idx.index_documents(results); idx.build_index(); idx.save()
-                                st.session_state.retriever = Retriever(idx)
-                                st.session_state.index_ready = True
-                        except Exception:
-                            pass
+                            idx = st.session_state.indexer
+                            idx.sync_with_folder(DEFAULT_SANDBOX)
+                            st.session_state.retriever = Retriever(idx)
+                            st.session_state.index_ready = idx.is_ready()
+                        except Exception as e:
+                            print(f"[!] Quick-action index failed: {e}")
                     st.rerun()
                 else:
                     st.session_state.quick_prompt = label

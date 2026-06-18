@@ -74,10 +74,13 @@ class FileReader:
     # Read multiple files in parallel (ThreadPoolExecutor)
     # ============================================================
     def read_folder(self, folder_path) -> list:
+        from config import is_excluded
         folder = Path(folder_path)
         files  = []
         for ext in SUPPORTED_EXTENSIONS:
             for file in folder.rglob(f"*{ext}"):
+                if is_excluded(file):
+                    continue
                 files.append(file)
 
         if not files:

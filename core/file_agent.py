@@ -8,8 +8,17 @@ from pathlib import Path
 from core.sandbox import Sandbox, SandboxViolation
 from core.undo_manager import UndoManager
 from config import REQUIRE_DELETE_CONFIRMATION
-
-
+from config import is_excluded
+class AmbiguousFileError(Exception):
+    """Raised when a bare filename matches more than one file/folder
+    in the sandbox — the user needs to specify which one they mean."""
+    def __init__(self, name, candidates):
+        self.name = name
+        self.candidates = candidates
+        super().__init__(
+            f"Found {len(candidates)} files named '{name}' — which one did you mean?\n" +
+            "\n".join(f"  - {c}" for c in candidates)
+        )
 class FileAgent:
 
     def __init__(self, sandbox: Sandbox):
@@ -17,13 +26,32 @@ class FileAgent:
         self.log = []
         self.undo_manager = UndoManager()
 
+    def _resolve_or_raise(self, path: Path, operation: str) -> Path:
+        """If `path` doesn't exist as given (e.g. the LLM assumed the
+        sandbox root while the file actually lives in a subfolder),
+        search the whole sandbox recursively for the same name first."""
+        if path.exists():
+            return path
+
+        from config import is_excluded
+        name = path.name
+        matches = []
+        for root in self.sandbox.allowed:
+            matches.extend(p for p in root.rglob(name) if p.name == name and not is_excluded(p))
+
+        if len(matches) == 1:
+            print(f"[*] '{name}' not found at given path — resolved to: {matches[0]}")
+            return matches[0]
+        elif len(matches) > 1:
+            raise AmbiguousFileError(name, [str(m) for m in matches])
+        else:
+            raise FileNotFoundError(f"{operation}: '{name}' not found anywhere in the sandbox.")
     # ================================================
     # List folder contents
     # ================================================
     def list_folder(self, folder_path) -> list:
         path = self.sandbox.validate(folder_path, "read")
-        if not path.exists():
-            raise FileNotFoundError(f"Folder not found: {path}")
+        path = self._resolve_or_raise(path, "list")
         if not path.is_dir():
             raise NotADirectoryError(f"Not a directory: {path}")
         items = list(path.iterdir())
@@ -56,8 +84,7 @@ class FileAgent:
     # ================================================
     def append_to_file(self, file_path, content: str) -> Path:
         path = self.sandbox.validate(file_path, "append")
-        if not path.exists():
-            raise FileNotFoundError(f"File not found: {path}")
+        path = self._resolve_or_raise(path, "append")
         with open(path, "a", encoding="utf-8") as f:
             f.write("\n" + content)
         self._log("append", path)
@@ -69,8 +96,7 @@ class FileAgent:
     # ================================================
     def overwrite_file(self, file_path, content: str) -> Path:
         path = self.sandbox.validate(file_path, "overwrite")
-        if not path.exists():
-            raise FileNotFoundError(f"File not found: {path}")
+        path = self._resolve_or_raise(path, "overwrite")
         path.write_text(content, encoding="utf-8")
         self._log("overwrite", path)
         print(f"[+] Overwritten: {path}")
@@ -82,8 +108,7 @@ class FileAgent:
     def move_file(self, source, destination) -> Path:
         src = self.sandbox.validate(source, "move (source)")
         dst = self.sandbox.validate(destination, "move (destination)")
-        if not src.exists():
-            raise FileNotFoundError(f"File not found: {src}")
+        src = self._resolve_or_raise(src, "move (source)")
         if dst.is_dir():
             dst = dst / src.name
         shutil.move(str(src), str(dst))
@@ -98,8 +123,7 @@ class FileAgent:
     def copy_file(self, source, destination) -> Path:
         src = self.sandbox.validate(source, "copy (source)")
         dst = self.sandbox.validate(destination, "copy (destination)")
-        if not src.exists():
-            raise FileNotFoundError(f"File not found: {src}")
+        src = self._resolve_or_raise(src, "copy (source)")
         if dst.is_dir():
             dst = dst / src.name
         shutil.copy2(str(src), str(dst))
@@ -113,8 +137,7 @@ class FileAgent:
     # ================================================
     def delete_file(self, file_path, confirmed: bool = False) -> bool:
         path = self.sandbox.validate(file_path, "delete")
-        if not path.exists():
-            raise FileNotFoundError(f"Not found: {path}")
+        path = self._resolve_or_raise(path, "delete")
         if REQUIRE_DELETE_CONFIRMATION and not confirmed:
             return False
         self.undo_manager.record_delete(path)
@@ -132,8 +155,7 @@ class FileAgent:
     # ================================================
     def rename_file(self, file_path, new_name: str) -> Path:
         path = self.sandbox.validate(file_path, "rename")
-        if not path.exists():
-            raise FileNotFoundError(f"File not found: {path}")
+        path = self._resolve_or_raise(path, "rename")
         new_path = path.parent / new_name
         if not new_path.suffix and path.is_file():
             new_path = new_path.with_suffix(path.suffix)
@@ -148,8 +170,7 @@ class FileAgent:
     # ================================================
     def smart_rename(self, file_path, suggested_name: str) -> Path:
         path = self.sandbox.validate(file_path, "smart rename")
-        if not path.exists():
-            raise FileNotFoundError(f"File not found: {path}")
+        path = self._resolve_or_raise(path, "smart rename")
         extension  = path.suffix
         clean_name = suggested_name.strip()
         clean_name = "".join(
@@ -172,8 +193,7 @@ class FileAgent:
     # ================================================
     def get_file_info(self, file_path) -> dict:
         path = self.sandbox.validate(file_path, "info")
-        if not path.exists():
-            raise FileNotFoundError(f"File not found: {path}")
+        path = self._resolve_or_raise(path, "info")
         stat = path.stat()
         return {
             "name":       path.name,
@@ -192,8 +212,7 @@ class FileAgent:
     def preview_file(self, file_path, max_chars: int = 2000) -> dict:
         from rag.reader import FileReader
         path = self.sandbox.validate(file_path, "preview")
-        if not path.exists():
-            raise FileNotFoundError(f"File not found: {path}")
+        path = self._resolve_or_raise(path, "preview")
         reader = FileReader()
         result = reader.read(path)
         if not result["success"]:
@@ -213,8 +232,7 @@ class FileAgent:
     # ================================================
     def read_text_file(self, file_path) -> str:
         path = self.sandbox.validate(file_path, "read")
-        if not path.exists():
-            raise FileNotFoundError(f"File not found: {path}")
+        path = self._resolve_or_raise(path, "read")
         return path.read_text(encoding="utf-8", errors="ignore")
 
     # ================================================
@@ -229,7 +247,7 @@ class FileAgent:
         else:
             results = list(path.rglob("*"))
         self._log("search", path)
-        return [f for f in results if f.is_file()]
+        return [f for f in results if f.is_file() and not is_excluded(f)]
 
     # ================================================
     # Advanced file search with filters
@@ -243,7 +261,7 @@ class FileAgent:
         if not path.is_dir():
             raise NotADirectoryError(f"Not a directory: {path}")
         files = list(path.rglob(f"*{extension}")) if extension else list(path.rglob("*"))
-        files = [f for f in files if f.is_file()]
+        files = [f for f in files if f.is_file() and not is_excluded(f)]
         if min_size_kb is not None:
             files = [f for f in files if f.stat().st_size / 1024 >= min_size_kb]
         if max_size_kb is not None:
@@ -261,7 +279,7 @@ class FileAgent:
     # ================================================
     def find_files_windows_search(self, query: str, folder_path=None) -> list:
         import subprocess
-        search_root = str(folder_path or self.sandbox.allowed_folders[0])
+        search_root = str(folder_path or self.sandbox.allowed[0])
         try:
             ps_command = (
                 f"Get-ChildItem -Path '{search_root}' -Recurse -ErrorAction SilentlyContinue "
@@ -281,7 +299,8 @@ class FileAgent:
                 for p in paths:
                     try:
                         self.sandbox.validate(p, "windows_search")
-                        valid.append(p)
+                        if not is_excluded(p):
+                            valid.append(p)
                     except Exception:
                         pass
                 print(f"[+] Windows Search found {len(valid)} result(s) for: {query}")
@@ -301,7 +320,7 @@ class FileAgent:
         if not path.is_dir():
             raise NotADirectoryError(f"Not a directory: {path}")
         files = list(path.rglob(f"*{extension}")) if extension else [f for f in path.rglob("*") if f.is_file()]
-        files = [f for f in files if f.is_file()]
+        files = [f for f in files if f.is_file() and not is_excluded(f)]
         if max_size_kb is not None:
             files = [f for f in files if f.stat().st_size / 1024 <= max_size_kb]
         if min_size_kb is not None:
@@ -355,8 +374,7 @@ class FileAgent:
         from docx.shared import Pt, Inches
 
         pdf = self.sandbox.validate(pdf_path, "convert pdf (source)")
-        if not pdf.exists():
-            raise FileNotFoundError(f"PDF not found: {pdf}")
+        pdf = self._resolve_or_raise(pdf, "convert pdf (source)")
         if pdf.suffix.lower() != ".pdf":
             raise ValueError(f"Not a PDF file: {pdf.name}")
         if output_path:
@@ -422,7 +440,8 @@ class FileAgent:
         from config import ANTHROPIC_API_KEY, CLAUDE_MODEL
 
         path = self.sandbox.validate(folder_path, "generate readme")
-        if not path.exists() or not path.is_dir():
+        path = self._resolve_or_raise(path, "generate readme")
+        if not path.is_dir():
             raise NotADirectoryError(f"Not a valid folder: {path}")
 
         reader     = FileReader()

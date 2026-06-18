@@ -67,13 +67,15 @@ SUPPORTED_EXTENSIONS = [
 FORBIDDEN_NAMES = [
     "System32", "Windows", "Program Files",
     ".git", "venv", "__pycache__",
-    "config.py",
+    "config.py", ".undo_temp",
 ]
 FORBIDDEN_EXTENSIONS = [
     ".exe", ".dll", ".sys", ".bat",
     ".reg", ".ps1", ".cmd", ".msi", ".vbs", ".sh",
 ]
-
+EXCLUDED_DIR_NAMES = {
+    ".undo_temp", ".git", "__pycache__", "venv", ".venv", "node_modules",
+}
 MAX_BATCH_SIZE = 100
 REQUIRE_DELETE_CONFIRMATION = True
 
@@ -107,6 +109,10 @@ def is_forbidden(path: Path) -> bool:
     """Check that the file is not in the forbidden list."""
     return any(name in str(path) for name in FORBIDDEN_NAMES)
 
+def is_excluded(path: Path) -> bool:
+    """True if any part of the path is an internal/system folder
+    that should never show up in scans or get indexed."""
+    return any(part in EXCLUDED_DIR_NAMES for part in path.parts)
 
 if __name__ == "__main__":
     ensure_sandbox_exists()

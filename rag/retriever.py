@@ -104,7 +104,7 @@ class Retriever:
 
         for chunk in chunks:
             context_parts.append(
-                f"[Source: {chunk['source_name']}]\n{chunk['text']}"
+                f"[Source: {chunk['source']}]\n{chunk['text']}"
             )
             sources_seen.add(chunk["source_name"])
             if chunk["source"] not in paths_seen:
@@ -117,7 +117,12 @@ class Retriever:
 
 Use ONLY the context below to answer the question.
 If the answer is not in the context, say "I don't have enough information in the indexed files."
-Always mention which file(s) you found the answer in.
+Always state the exact file path shown after "Source:" in the context above
+(not just the file name) when telling the user where you found the answer.
+
+Be direct and concise. Do NOT add greetings ("Hello!"), closing remarks, or
+offers to help further ("Is there anything else..."). Just answer the
+question and state the file path — nothing before or after it.
 
 Context from files:
 {context}
