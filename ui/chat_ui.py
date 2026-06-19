@@ -374,15 +374,24 @@ def init_session():
         )
 
         # --- Load saved index once, then keep it in sync on every rerun ---
-        if not st.session_state.get("_index_loaded", False):
-            st.session_state._index_loaded = True
-            from config import FAISS_INDEX_PATH
+    if not st.session_state.get("_index_loaded", False):
+        st.session_state._index_loaded = True
+        from config import FAISS_INDEX_PATH
+        try:
+            st.session_state.indexer.load(FAISS_INDEX_PATH)
+        except Exception as e:
+            print(f"[!] Index load failed: {e}")
+            # Corrupt or incompatible index — wipe and start fresh
             try:
-                st.session_state.indexer.load(FAISS_INDEX_PATH)
-            except Exception as e:
-                print(f"[!] Index load failed (non-fatal): {e}")
+                import shutil
+                if Path(FAISS_INDEX_PATH).exists():
+                    shutil.rmtree(FAISS_INDEX_PATH)
+                    print("[*] Corrupt index deleted — will rebuild on next sync.")
+                st.session_state._show_index_warning = True
+            except Exception as cleanup_err:
+                print(f"[!] Could not clean up corrupt index: {cleanup_err}")
 
-        maybe_auto_sync_index()
+    maybe_auto_sync_index()
 
 # ============================================================
 # Intro page
@@ -515,7 +524,7 @@ def render_sidebar():
                         st.rerun()
 
             if st.button("🗑️ Clear History", use_container_width=True):
-                st.session_state.undo_manager.clear_history();
+                st.session_state.undo_manager.clear_history()
                 st.rerun()
 
         # --- Undo-to confirmation ---
@@ -633,9 +642,14 @@ def format_plan_result(steps, state):
         for r in state["results"]:
             parts.append(format_tool_result(r["tool"], r["output"] if isinstance(r["output"],dict) else {}))
             parts.append("")
-    if state["status"]=="needs_confirmation": parts.append("\n⚠️ **Confirmation needed.** Use the buttons below.")
-    elif state["status"]=="failed": parts.append(f"\n❌ **Plan failed:** {state.get('error','unknown')}")
-    else: parts.append("\n🎉 **Plan completed.**")
+    if state["status"] == "needs_confirmation":
+        parts.append("\n⚠️ **Confirmation needed.** Use the buttons below.")
+    elif state["status"] == "needs_clarification":
+        parts.append(f"\n❓ **Clarification needed:**\n\n{state.get('error', '')}")
+    elif state["status"] == "failed":
+        parts.append(f"\n❌ **Plan failed:** {state.get('error', 'unknown')}")
+    else:
+        parts.append("\n🎉 **Plan completed.**")
     return "\n".join(parts)
 
 # ============================================================
@@ -702,11 +716,6 @@ def execute_action(action_result):
             log_operation("move", params["source"], str(dst))
             _reindex_update_ui(params["source"], dst)
             return f"✅ Moved **{Path(params['source']).name}** → `{dst}`"
-        elif action == "search_content":
-            if not st.session_state.index_ready:
-                return "⚠️ No files indexed yet. Click **⚡ Index Files** in the sidebar first."
-            result = st.session_state.retriever.ask(params.get("query", ""))
-            return f"🔍 **Answer:**\n\n{result['answer']}"
         elif action == "copy_file":
             dst = agent.copy_file(params["source"], params["destination"])
             log_operation("copy", params["source"], str(dst))
@@ -938,6 +947,8 @@ def render_chat():
     )
 
     render_quick_actions()
+    if st.session_state.pop("_show_index_warning", False):
+        st.warning("⚠️ Previous index was corrupted and was reset. Click **⚡ Index Files** to rebuild.")
     st.markdown("<div style='margin-bottom:8px'></div>", unsafe_allow_html=True)
 
     if not st.session_state.messages:

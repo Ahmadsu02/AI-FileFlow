@@ -15,8 +15,7 @@ from pathlib import Path
 # Pattern: $name.field         -- e.g. $found.path
 # Pattern: $name.field[index]  -- e.g. $found.files[0]
 REFERENCE_PATTERN       = re.compile(r"^\$(\w+)\.(\w+)$")
-REFERENCE_INDEX_PATTERN = re.compile(r"^\$(\w+)\.(\w+)\[(\d+)\]$")
-
+REFERENCE_INDEX_PATTERN = re.compile(r"^\$(\w+)\.(\w+)\[(\d+)]$")
 
 class PlanExecutor:
 
@@ -322,17 +321,19 @@ class PlanExecutor:
         results = []
 
         for i in range(start_index, len(steps)):
-            step = steps[i]
+            step      = steps[i]
+            tool_name = str(step.get("tool", ""))
 
             if step.get("requires_confirmation"):
                 return {
-                    "status":              "needs_confirmation",
-                    "results":             results,
-                    "context":             context,
-                    "pending_step_index":  i,
-                    "pending_step":        step,
+                    "status":             "needs_confirmation",
+                    "results":            results,
+                    "context":            context,
+                    "pending_step_index": i,
+                    "pending_step":       step,
                 }
 
+            resolved_params = {}
             try:
                 resolved_params = self._resolve_value(step.get("params", {}), context)
             except ValueError as e:
@@ -345,37 +346,46 @@ class PlanExecutor:
                 }
 
             try:
-                output = self._execute_tool(step["tool"], resolved_params)
+                output = self._execute_tool(tool_name, resolved_params)
             except Exception as e:
+                from core.file_agent import AmbiguousFileError
+                if isinstance(e, AmbiguousFileError):
+                    return {
+                        "status":            "needs_clarification",
+                        "results":           results,
+                        "context":           context,
+                        "error":             str(e),
+                        "failed_step_index": i,
+                    }
                 return {
                     "status":            "failed",
                     "results":           results,
                     "context":           context,
-                    "error":             f"Step {i+1} ({step['tool']}) failed: {e}",
+                    "error":             f"Step {i+1} ({tool_name}) failed: {e}",
                     "failed_step_index": i,
                 }
 
             if log_fn is not None:
                 src = resolved_params.get("path") or resolved_params.get("source") or ""
                 dst = output.get("path") if isinstance(output, dict) else None
-                log_fn(step["tool"], str(src), str(dst) if dst else None)
+                log_fn(tool_name, str(src), str(dst) if dst else None)
 
             results.append({
                 "step_index": i,
-                "tool":       step["tool"],
+                "tool":       tool_name,
                 "params":     resolved_params,
                 "output":     output,
             })
 
-            if step.get("store_as"):
-                context[step["store_as"]] = output
+            store_as = str(step.get("store_as", ""))
+            if store_as:
+                context[store_as] = output
 
         return {
             "status":  "completed",
             "results": results,
             "context": context,
         }
-
     # ============================================================
     # Resume a paused plan after user confirmed (or skipped) a step
     # ============================================================
@@ -392,41 +402,53 @@ class PlanExecutor:
             return cont
 
         step = steps[idx]
+        tool_name = str(step.get("tool", ""))
+        resolved_params = {}
         try:
             resolved_params = self._resolve_value(step.get("params", {}), context)
         except ValueError as e:
             return {
-                "status":            "failed",
-                "results":           prior_results,
-                "context":           context,
-                "error":             str(e),
+                "status": "failed",
+                "results": prior_results,
+                "context": context,
+                "error": str(e),
                 "failed_step_index": idx,
             }
 
         try:
-            output = self._execute_tool(step["tool"], resolved_params)
+            output = self._execute_tool(tool_name, resolved_params)
         except Exception as e:
+            from core.file_agent import AmbiguousFileError
+            if isinstance(e, AmbiguousFileError):
+                return {
+                    "status": "needs_clarification",
+                    "results": prior_results,
+                    "context": context,
+                    "error": str(e),
+                    "failed_step_index": idx,
+                }
             return {
-                "status":            "failed",
-                "results":           prior_results,
-                "context":           context,
-                "error":             f"Step {idx+1} ({step['tool']}) failed: {e}",
+                "status": "failed",
+                "results": prior_results,
+                "context": context,
+                "error": f"Step {idx + 1} ({tool_name}) failed: {e}",
                 "failed_step_index": idx,
             }
 
         if log_fn is not None:
             src = resolved_params.get("path") or resolved_params.get("source") or ""
             dst = output.get("path") if isinstance(output, dict) else None
-            log_fn(step["tool"], str(src), str(dst) if dst else None)
+            log_fn(tool_name, str(src), str(dst) if dst else None)
 
         prior_results.append({
             "step_index": idx,
-            "tool":       step["tool"],
+            "tool":       tool_name,
             "params":     resolved_params,
             "output":     output,
         })
-        if step.get("store_as"):
-            context[step["store_as"]] = output
+        store_as = str(step.get("store_as", ""))
+        if store_as:
+            context[store_as] = output
 
         cont = self.run_plan(steps, start_index=idx + 1,
                              context=context, log_fn=log_fn)
