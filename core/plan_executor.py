@@ -179,6 +179,7 @@ class PlanExecutor:
             return {"path": str(path)}
 
         elif tool == "batch_operation":
+            print(f"[DEBUG] batch_operation params: {params}")  # ← ضيفي هاد
             result = agent.batch_operation(
                 folder_path=params["folder_path"],
                 operation=params["operation"],
@@ -186,6 +187,7 @@ class PlanExecutor:
                 destination=params.get("destination"),
                 min_size_kb=params.get("min_size_kb"),
                 max_size_kb=params.get("max_size_kb"),
+                name_contains=params.get("name_contains"),
                 confirmed=True,
             )
             op = params["operation"]
@@ -287,8 +289,13 @@ class PlanExecutor:
         elif tool == "preview_file":
             return agent.preview_file(params["path"])
 
+
         elif tool == "generate_readme":
-            readme_path = agent.generate_readme(params["folder_path"])
+            readme_path = agent.generate_readme(
+                params["folder_path"],
+                author=params.get("author"),
+                extra_instructions=params.get("extra_instructions"),
+            )
             return {
                 "path": str(readme_path),
                 "folder": Path(params["folder_path"]).name,

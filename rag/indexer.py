@@ -13,6 +13,7 @@ from config import (
     FAISS_INDEX_PATH,
     SUPPORTED_EXTENSIONS
 )
+from config import MAX_FILE_SIZE_MB
 
 
 # ============================================================
@@ -357,10 +358,12 @@ class Indexer:
         from rag.reader import FileReader
 
         folder = Path(folder_path)
+        max_bytes = MAX_FILE_SIZE_MB * 1024 * 1024
         current_files = [
             f for ext in SUPPORTED_EXTENSIONS
             for f in folder.rglob(f"*{ext}")
             if f.is_file() and not is_excluded(f)
+               and f.stat().st_size <= max_bytes
         ]
         current_paths = {self._norm(f) for f in current_files}
         removed = set(self.source_mtimes.keys()) - current_paths

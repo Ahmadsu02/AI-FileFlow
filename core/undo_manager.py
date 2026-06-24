@@ -98,6 +98,26 @@ class UndoManager:
             }
         })
 
+    def record_batch(self, operation: str, files_data: list):
+        """Record a batch operation as a single undoable entry.
+        files_data: list of dicts with keys depending on operation:
+          - move:   {original_path, new_path}
+          - copy:   {copied_path}
+          - delete: {original_path, temp_path}
+        """
+        if not files_data:
+            return
+        count = len(files_data)
+        self.history.append({
+            "id": str(uuid.uuid4())[:8],
+            "timestamp": datetime.now().strftime("%H:%M:%S"),
+            "operation": f"batch_{operation}",
+            "description": f"Batch {operation}: {count} file(s)",
+            "undo_data": {
+                "type": f"batch_{operation}",
+                "files_data": files_data,
+            }
+        })
     def _trigger_reindex(self, before_paths: dict, after_paths: dict):
         """
         Incrementally sync the index after an undo operation.
@@ -155,6 +175,18 @@ class UndoManager:
             before.add(data["created_path"])
         elif op_type == "delete":
             after.add(data["original_path"])
+        elif op_type == "batch_move":
+            for f in data["files_data"]:
+                before.add(f["new_path"])
+                after.add(f["original_path"])
+        elif op_type == "batch_copy":
+            for f in data["files_data"]:
+                before.add(f["copied_path"])
+        elif op_type == "batch_delete":
+            for f in data["files_data"]:
+                after.add(f["original_path"])
+
+        return before, after
 
         return before, after
     # ================================================
@@ -217,7 +249,86 @@ class UndoManager:
                     shutil.copy2(str(temp), str(original))
                 message = f"Restored: {original.name}"
 
+
+            elif op_type == "batch_move":
+
+                failed = []
+
+                for f in data["files_data"]:
+
+                    try:
+
+                        current = Path(f["new_path"])
+
+                        original = Path(f["original_path"])
+
+                        if current.exists():
+                            original.parent.mkdir(parents=True, exist_ok=True)
+
+                            shutil.move(str(current), str(original))
+
+                    except Exception as ex:
+
+                        failed.append(f"{Path(f['new_path']).name}: {ex}")
+
+                message = f"Batch move undone: {len(data['files_data'])} file(s)"
+
+                if failed:
+                    message += f" ({len(failed)} failed)"
+
+
+            elif op_type == "batch_copy":
+
+                for f in data["files_data"]:
+
+                    try:
+
+                        copied = Path(f["copied_path"])
+
+                        if copied.exists():
+                            copied.unlink()
+
+                    except Exception as ex:
+
+                        print(f"[!] Could not undo copy of {f['copied_path']}: {ex}")
+
+                message = f"Batch copy undone: {len(data['files_data'])} file(s)"
+
+
+            elif op_type == "batch_delete":
+
+                failed = []
+
+                for f in data["files_data"]:
+
+                    try:
+
+                        original = Path(f["original_path"])
+
+                        temp = Path(f["temp_path"]) if f.get("temp_path") else None
+
+                        if temp and temp.exists():
+
+                            original.parent.mkdir(parents=True, exist_ok=True)
+
+                            shutil.copy2(str(temp), str(original))
+
+                        else:
+
+                            failed.append(f"{original.name}: backup not found")
+
+                    except Exception as ex:
+
+                        failed.append(f"{f['original_path']}: {ex}")
+
+                message = f"Batch delete undone: {len(data['files_data'])} file(s)"
+
+                if failed:
+                    message += f" ({len(failed)} failed)"
+
+
             else:
+
                 return {"success": False, "message": f"Unknown operation type: {op_type}"}
 
                 # Re-index after undo to keep RAG in sync

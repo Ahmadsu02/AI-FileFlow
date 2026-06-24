@@ -11,6 +11,7 @@ import time
 
 logging.getLogger("transformers").setLevel(logging.ERROR)
 SYNC_INTERVAL_SECONDS = 10
+
 sys.path.append(str(Path(__file__).parent.parent))
 
 from config import (
@@ -350,7 +351,7 @@ def init_session():
         "page": "intro", "messages": [], "pending_delete": None,
         "pending_batch": None, "op_log": [], "active_plan": None,
         "index_ready": False, "retriever": None, "quick_prompt": None,
-        "undo_to_target": None,
+        "undo_to_target": None,"pending_conflict": None,
     }
     for k, v in defaults.items():
         if k not in st.session_state:
@@ -604,8 +605,7 @@ def format_tool_result(tool, output):
         return (f"📄 **{output.get('name')}**\n- Size: `{output.get('size_kb')} KB`\n"
                 f"- Type: `{output.get('extension')}`\n- Location: `{output.get('parent')}`")
     if tool == "search_content":
-        src = ", ".join(f"`{p}`" for p in output.get("file_paths", output.get("sources", []))) or "—"
-        return f"🔍 **Answer:** {output.get('answer', '')}\n\n📎 **Sources:** {src}\n📊 Chunks: {output.get('chunks_used', 0)}"
+        return f"🔍 **Answer:** {output.get('answer', '')}"
     if tool=="create_file":     return f"✅ File created: `{output.get('path')}`"
     if tool=="append_to_file":  return f"✅ Appended to: `{Path(output.get('path','')).name}`"
     if tool=="overwrite_file":  return f"✅ Overwritten: `{Path(output.get('path','')).name}`"
@@ -648,8 +648,7 @@ def format_plan_result(steps, state):
         parts.append(f"\n❓ **Clarification needed:**\n\n{state.get('error', '')}")
     elif state["status"] == "failed":
         parts.append(f"\n❌ **Plan failed:** {state.get('error', 'unknown')}")
-    else:
-        parts.append("\n🎉 **Plan completed.**")
+
     return "\n".join(parts)
 
 # ============================================================
@@ -748,10 +747,12 @@ def execute_action(action_result):
             _reindex_update_ui(f, f)
             return f"✅ File overwritten: **{Path(str(f)).name}**"
         elif action=="batch_operation":
-            result=agent.batch_operation(
-                folder_path=params["folder_path"],operation=params["operation"],
-                extension=params.get("extension"),destination=params.get("destination"),
-                confirmed=params.get("operation")!="delete")
+            result = agent.batch_operation(
+                folder_path=params["folder_path"], operation=params["operation"],
+                extension=params.get("extension"), destination=params.get("destination"),
+                min_size_kb=params.get("min_size_kb"), max_size_kb=params.get("max_size_kb"),
+                name_contains=params.get("name_contains"),
+                confirmed=params.get("operation") != "delete")
             if result.get("needs_confirmation"):
                 st.session_state.pending_batch={"params":params,"files":result["files"],"count":result["count"]}
                 names="\n".join(f"- {Path(p).name}" for p in result["files"][:10])
@@ -809,7 +810,11 @@ def execute_action(action_result):
             _reindex_add_ui(docx)
             return f"✅ **PDF → Word:**\n- **From:** `{Path(params['path']).name}`\n- **To:** `{docx.name}`\n- **Saved in:** `{docx.parent}`"
         elif action == "generate_readme":
-            readme = agent.generate_readme(params["folder_path"])
+            readme = agent.generate_readme(
+                params["folder_path"],
+                author=params.get("author"),
+                extra_instructions=params.get("extra_instructions"),
+            )
             log_operation("generate_readme", params["folder_path"], str(readme))
             _reindex_add_ui(readme)
             return (
@@ -821,11 +826,23 @@ def execute_action(action_result):
             if not st.session_state.index_ready:
                 return "⚠️ No files indexed yet. Click **⚡ Index Files** in the sidebar first."
             result = st.session_state.retriever.ask(params.get("query", ""))
-            src = ", ".join(f"`{p}`" for p in result["file_paths"]) or "unknown"
-            return f"🔍 **Answer:**\n\n{result['answer']}\n\n📎 **Sources:** {src}\n📊 Chunks: {result['chunks_used']}"
+            return f"🔍 **Answer:**\n\n{result['answer']}"
         elif action=="error": return f"❌ **Error:** {message}"
         else: return f"🤔 {message or 'Could not understand. Please try again.'}"
+    except FileNotFoundError as e:
+        msg = str(e)
+        if "Did you mean" in msg:
+            parts = msg.split("Did you mean")
+            return (f"🔍 **File not found:** {parts[0].strip()}\n\n"
+                    f"❓ **Did you mean** {parts[1].strip()}")
+        return f"❌ **Error during {action}:** {msg}"
     except Exception as e:
+        from core.file_agent import FileConflictError
+        if isinstance(e, FileConflictError):
+            st.session_state.pending_conflict = {
+                "action": action, "params": params, "path": str(e.path)
+            }
+            return str(e)
         return f"❌ **Error during {action}:** {str(e)}"
 
 
@@ -895,7 +912,59 @@ def handle_batch_delete_confirmation():
         if st.button("❌ Cancel",key="batch_delete_cancel"):
             st.session_state.messages.append({"role":"assistant","content":"🚫 Batch delete cancelled."})
             st.session_state.pending_batch=None; st.rerun()
-
+def handle_conflict_confirmation():
+    if not st.session_state.pending_conflict:
+        return
+    conflict = st.session_state.pending_conflict
+    c1, c2 = st.columns(2)
+    with c1:
+        if st.button("🔄 Replace", type="primary", key="conflict_replace"):
+            try:
+                action = conflict["action"]
+                params = conflict["params"]
+                agent  = st.session_state.file_agent
+                if action == "create_file":
+                    f = agent.create_file(params["path"], params.get("content",""), on_conflict="replace")
+                    resp = f"✅ File replaced: **{f.name}**"
+                elif action == "move_file":
+                    Path(conflict["path"]).unlink()
+                    dst = agent.move_file(params["source"], params["destination"])
+                    resp = f"✅ Moved and replaced: **{dst.name}**"
+                elif action == "copy_file":
+                    Path(conflict["path"]).unlink()
+                    dst = agent.copy_file(params["source"], params["destination"])
+                    resp = f"✅ Copied and replaced: **{dst.name}**"
+                else:
+                    resp = "❌ Replace not supported for this action."
+            except Exception as ex:
+                resp = f"❌ Replace failed: {ex}"
+            st.session_state.messages.append({"role":"assistant","content":resp})
+            st.session_state.pending_conflict = None
+            st.rerun()
+    with c2:
+        if st.button("📋 Keep Both", key="conflict_rename"):
+            try:
+                action = conflict["action"]
+                params = conflict["params"]
+                agent  = st.session_state.file_agent
+                if action == "create_file":
+                    f = agent.create_file(params["path"], params.get("content",""), on_conflict="rename")
+                    resp = f"✅ File saved as: **{f.name}**"
+                elif action == "move_file":
+                    new_dst = agent._resolve_conflict(Path(conflict["path"]))
+                    dst = agent.move_file(params["source"], str(new_dst))
+                    resp = f"✅ Moved as: **{dst.name}**"
+                elif action == "copy_file":
+                    new_dst = agent._resolve_conflict(Path(conflict["path"]))
+                    dst = agent.copy_file(params["source"], str(new_dst))
+                    resp = f"✅ Copied as: **{dst.name}**"
+                else:
+                    resp = "❌ Keep Both not supported for this action."
+            except Exception as ex:
+                resp = f"❌ Keep Both failed: {ex}"
+            st.session_state.messages.append({"role":"assistant","content":resp})
+            st.session_state.pending_conflict = None
+            st.rerun()
 
 # ============================================================
 # Quick action buttons
@@ -966,6 +1035,7 @@ def render_chat():
     handle_plan_confirmation()
     handle_single_delete_confirmation()
     handle_batch_delete_confirmation()
+    handle_conflict_confirmation()
 
     # Quick prompt injection
     injected = st.session_state.get("quick_prompt")

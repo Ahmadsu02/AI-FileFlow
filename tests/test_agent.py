@@ -61,12 +61,31 @@ def test_create_file_empty(agent, setup_sandbox):
     assert result.read_text(encoding="utf-8") == ""
 
 
-def test_create_file_overwrites(agent, setup_sandbox):
-    path = setup_sandbox / "overwrite_test.txt"
+def test_create_file_conflict_raises(agent, setup_sandbox):
+    """Creating a file where one already exists should raise FileConflictError."""
+    from core.file_agent import FileConflictError
+    path = setup_sandbox / "conflict_test.txt"
     agent.create_file(path, "First content")
-    agent.create_file(path, "Second content")
+    with pytest.raises(FileConflictError):
+        agent.create_file(path, "Second content")
+
+
+def test_create_file_replace(agent, setup_sandbox):
+    """on_conflict='replace' should overwrite silently."""
+    path = setup_sandbox / "replace_test.txt"
+    agent.create_file(path, "First content")
+    agent.create_file(path, "Second content", on_conflict="replace")
     assert path.read_text(encoding="utf-8") == "Second content"
 
+
+def test_create_file_rename(agent, setup_sandbox):
+    """on_conflict='rename' should create file with (2) suffix."""
+    path = setup_sandbox / "rename_conflict.txt"
+    agent.create_file(path, "Original")
+    result = agent.create_file(path, "Duplicate", on_conflict="rename")
+    assert result.name == "rename_conflict (2).txt"
+    assert result.exists()
+    assert path.exists()  # original still there
 
 # ============================================================
 # Tests: append_to_file
@@ -446,3 +465,59 @@ def test_preview_file_truncation(agent, setup_sandbox):
 def test_preview_missing_file_raises(agent, setup_sandbox):
     with pytest.raises(FileNotFoundError):
         agent.preview_file(setup_sandbox / "ghost.txt")
+
+# ============================================================
+# Tests: fuzzy matching & conflict resolution
+# ============================================================
+def test_fuzzy_match_suggests_correct_file(agent, setup_sandbox):
+    """Typo in filename should trigger fuzzy suggestion, not generic error."""
+    (setup_sandbox / "computer.txt").write_text("content", encoding="utf-8")
+    with pytest.raises(FileNotFoundError) as exc_info:
+        agent.preview_file(setup_sandbox / "compter.txt")
+    assert "Did you mean" in str(exc_info.value)
+
+
+def test_ambiguous_file_raises(agent, setup_sandbox):
+    """Same filename in two subfolders should raise AmbiguousFileError."""
+    from core.file_agent import AmbiguousFileError
+    sub1 = setup_sandbox / "sub1"; sub1.mkdir()
+    sub2 = setup_sandbox / "sub2"; sub2.mkdir()
+    (sub1 / "data.txt").write_text("a", encoding="utf-8")
+    (sub2 / "data.txt").write_text("b", encoding="utf-8")
+    with pytest.raises(AmbiguousFileError):
+        agent.preview_file(setup_sandbox / "data.txt")
+
+
+def test_forbidden_filename_chars(agent, setup_sandbox):
+    """Filename with forbidden Windows characters should raise ValueError."""
+    from core.file_agent import FileConflictError
+    with pytest.raises(ValueError):
+        agent.create_file(setup_sandbox / "bad:name.txt", "content")
+
+
+def test_conflict_resolution_numbering(agent, setup_sandbox):
+    """_resolve_conflict should increment: (2), (3), (4)..."""
+    base = setup_sandbox / "file.txt"
+    base.write_text("original", encoding="utf-8")
+    (setup_sandbox / "file (2).txt").write_text("second", encoding="utf-8")
+    result = agent._resolve_conflict(base)
+    assert result.name == "file (3).txt"
+
+# ============================================================
+# Tests: PermissionError (file lock)
+# ============================================================
+def test_permission_error_message(agent, setup_sandbox, monkeypatch):
+    """PermissionError should include friendly message about open files."""
+    import shutil as _shutil
+    f = setup_sandbox / "locked.txt"
+    f.write_text("locked", encoding="utf-8")
+    dest = setup_sandbox / "dest"
+    dest.mkdir()
+
+    def mock_move(*args, **kwargs):
+        raise PermissionError("Access denied")
+
+    monkeypatch.setattr(_shutil, "move", mock_move)
+    with pytest.raises(PermissionError) as exc_info:
+        agent.move_file(f, dest)
+    assert "open in another program" in str(exc_info.value)

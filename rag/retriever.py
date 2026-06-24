@@ -120,9 +120,11 @@ If the answer is not in the context, say "I don't have enough information in the
 Always state the exact file path shown after "Source:" in the context above
 (not just the file name) when telling the user where you found the answer.
 
-Be direct and concise. Do NOT add greetings ("Hello!"), closing remarks, or
-offers to help further ("Is there anything else..."). Just answer the
-question and state the file path — nothing before or after it.
+Be extremely concise. State only:
+1. The direct answer (1-2 sentences max)
+2. The file path where you found it
+
+No greetings, no closing remarks, no extra explanation.
 
 Context from files:
 {context}

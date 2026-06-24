@@ -7,7 +7,8 @@ import os
 import sys
 from pathlib import Path
 from dotenv import load_dotenv
-
+MAX_FILE_SIZE_MB = 50
+FORBIDDEN_FILENAME_CHARS = set('<>:"/\\|?!*')
 load_dotenv()
 
 # ============================================================

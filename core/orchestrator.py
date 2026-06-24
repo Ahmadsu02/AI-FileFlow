@@ -136,6 +136,7 @@ AVAILABLE TOOLS (used in both modes)
       "operation": "<delete|move|copy|list>",
       "extension": "<optional: .pdf | .txt | .docx | etc>",
       "destination": "<optional: required for move and copy>",
+      "name_contains": "<optional: filter files whose name contains this string, e.g. 'istanbul', 'invoice', 'report'>",
       "min_size_kb": <optional: minimum file size in KB, use 0 for empty files filter>,
       "max_size_kb": <optional: maximum file size in KB, use 0 for empty files only>
     }
@@ -148,6 +149,7 @@ AVAILABLE TOOLS (used in both modes)
     - "copy all text files to Backup" → operation: "copy", extension: ".txt", destination: "{sandbox}/Backup"
     - "show me all PDF files" → operation: "list", extension: ".pdf"
     - "show files larger than 10MB" → operation: "list", min_size_kb: 10240
+    - "move all files with istanbul in name to Istanbul Hotels" → operation: "move", name_contains: "istanbul", destination: "<path>"
     IMPORTANT: For delete operations, ALWAYS set "requires_confirmation": true.
     
 13. find_files_advanced
@@ -210,7 +212,7 @@ AVAILABLE TOOLS (used in both modes)
     Supported types: .txt, .md, .pdf, .docx
 
 18. generate_readme
-    params: { "folder_path": "<project folder path>" }
+    params: { "folder_path": "<project folder path>", "author": "<author name or names, optional>", "extra_instructions": "<any extra instructions for the README, optional>" }
     returns: { "path": "<readme path>", "folder": "<folder name>" }
     Use this when the user wants to generate a README.md for a project folder.
     Claude will read ALL files recursively inside the folder and generate
@@ -219,6 +221,9 @@ AVAILABLE TOOLS (used in both modes)
     - "generate README for my project in Projects/MyApp"
     - "create a README for the folder WebApp"
     - "write documentation for this project"
+    - "generate README for my project, author is Ahmad and Leen"
+    - "create a README for WebApp written by Ahmad"
+    - "write documentation for this project and mention the author is Leen"
     NOTE: README.md will be saved inside the project folder automatically.
 
 19. unknown

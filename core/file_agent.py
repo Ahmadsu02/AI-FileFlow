@@ -9,6 +9,8 @@ from core.sandbox import Sandbox, SandboxViolation
 from core.undo_manager import UndoManager
 from config import REQUIRE_DELETE_CONFIRMATION
 from config import is_excluded
+import uuid
+from core.undo_manager import UNDO_TEMP_DIR
 class AmbiguousFileError(Exception):
     """Raised when a bare filename matches more than one file/folder
     in the sandbox — the user needs to specify which one they mean."""
@@ -19,6 +21,17 @@ class AmbiguousFileError(Exception):
             f"Found {len(candidates)} files named '{name}' — which one did you mean?\n" +
             "\n".join(f"  - {c}" for c in candidates)
         )
+class FileConflictError(Exception):
+    """Raised when a file already exists at the destination.
+    The UI should ask the user: Replace or Rename with (2)?"""
+    def __init__(self, path: Path):
+        self.path = path
+        super().__init__(
+            f"A file named '{path.name}' already exists at:\n{path}\n"
+            f"What would you like to do?\n"
+            f"- **Replace** — overwrite the existing file\n"
+            f"- **Keep both** — save as '{path.stem} (2){path.suffix}'"
+        )
 class FileAgent:
 
     def __init__(self, sandbox: Sandbox):
@@ -27,25 +40,124 @@ class FileAgent:
         self.undo_manager = UndoManager()
 
     def _resolve_or_raise(self, path: Path, operation: str) -> Path:
-        """If `path` doesn't exist as given (e.g. the LLM assumed the
-        sandbox root while the file actually lives in a subfolder),
-        search the whole sandbox recursively for the same name first."""
+        """If path doesn't exist, search recursively by exact name first.
+        If still not found, try fuzzy matching and suggest the closest file."""
         if path.exists():
             return path
 
         from config import is_excluded
         name = path.name
+
+        # ── Exact name search (recursive) ──
         matches = []
         for root in self.sandbox.allowed:
-            matches.extend(p for p in root.rglob(name) if p.name == name and not is_excluded(p))
+            matches.extend(
+                p for p in root.rglob(name)
+                if p.name == name and not is_excluded(p)
+            )
 
         if len(matches) == 1:
-            print(f"[*] '{name}' not found at given path — resolved to: {matches[0]}")
+            print(f"[*] '{name}' resolved to: {matches[0]}")
             return matches[0]
-        elif len(matches) > 1:
+        if len(matches) > 1:
             raise AmbiguousFileError(name, [str(m) for m in matches])
-        else:
-            raise FileNotFoundError(f"{operation}: '{name}' not found anywhere in the sandbox.")
+
+        # ── Fuzzy matching fallback ──
+        all_files = []
+        for root in self.sandbox.allowed:
+            all_files.extend(
+                p for p in root.rglob("*")
+                if p.is_file() and not is_excluded(p)
+            )
+
+        best_match  = None
+        best_score  = 0.0
+        name_lower  = name.lower()
+
+        for candidate in all_files:
+            score = self._similarity(name_lower, candidate.name.lower())
+            if score > best_score:
+                best_score = score
+                best_match = candidate
+
+        FUZZY_THRESHOLD = 0.6
+        if best_match and best_score >= FUZZY_THRESHOLD:
+            raise FileNotFoundError(
+                f"{operation}: '{name}' not found. "
+                f"Did you mean '{best_match.name}'? "
+                f"(at {best_match})\n"
+                f"Please confirm by using the exact name or full path."
+            )
+
+        raise FileNotFoundError(
+            f"{operation}: '{name}' not found anywhere in the sandbox."
+        )
+
+    @staticmethod
+    def _similarity(a: str, b: str) -> float:
+        """Simple character-level similarity score between two strings (0-1).
+        Uses longest common subsequence length normalized by max string length.
+        No external libraries needed."""
+        if not a or not b:
+            return 0.0
+        # Strip extensions for comparison to catch "compter" → "computer.txt"
+        a_stem = a.rsplit(".", 1)[0] if "." in a else a
+        b_stem = b.rsplit(".", 1)[0] if "." in b else b
+        # LCS dynamic programming
+        la, lb = len(a_stem), len(b_stem)
+        dp = [[0] * (lb + 1) for _ in range(la + 1)]
+        for i in range(1, la + 1):
+            for j in range(1, lb + 1):
+                if a_stem[i-1] == b_stem[j-1]:
+                    dp[i][j] = dp[i-1][j-1] + 1
+                else:
+                    dp[i][j] = max(dp[i-1][j], dp[i][j-1])
+        lcs = dp[la][lb]
+        return lcs / max(la, lb)
+
+    @staticmethod
+    def _resolve_conflict(path: Path) -> Path:
+        """If path already exists, return next available name with (2), (3)..."""
+        if not path.exists():
+            return path
+        stem = path.stem
+        suffix = path.suffix
+        parent = path.parent
+        counter = 2
+        while True:
+            candidate = parent / f"{stem} ({counter}){suffix}"
+            if not candidate.exists():
+                return candidate
+            counter += 1
+
+    @staticmethod
+    def _validate_filename(name: str):
+        """Raise ValueError if name contains characters forbidden on Windows."""
+        from config import FORBIDDEN_FILENAME_CHARS
+        bad = [c for c in name if c in FORBIDDEN_FILENAME_CHARS]
+        if bad:
+            raise ValueError(
+                f"Invalid filename '{name}' — contains forbidden character(s): "
+                f"{' '.join(repr(c) for c in bad)}\n"
+                f"Forbidden characters on Windows: < > : \" / \\ | ? *"
+            )
+    def _fuzzy_find(self, query: str, folder_path) -> list:
+        """Return files whose name is similar to query (fuzzy match).
+        Used as fallback when exact/contains search returns nothing."""
+        from config import is_excluded
+        folder = Path(folder_path)
+        all_files = [
+            f for f in folder.rglob("*")
+            if f.is_file() and not is_excluded(f)
+        ]
+        FUZZY_THRESHOLD = 0.5
+        matches = []
+        for f in all_files:
+            score = self._similarity(query.lower(), f.name.lower())
+            if score >= FUZZY_THRESHOLD:
+                matches.append((score, f))
+        matches.sort(key=lambda x: x[0], reverse=True)
+        return [f for _, f in matches[:5]]
     # ================================================
     # List folder contents
     # ================================================
@@ -71,8 +183,16 @@ class FileAgent:
     # ================================================
     # Create file with content
     # ================================================
-    def create_file(self, file_path, content: str = "") -> Path:
+    def create_file(self, file_path, content: str = "",
+                    on_conflict: str = "ask") -> Path:
         path = self.sandbox.validate(file_path, "create file")
+        self._validate_filename(path.name)
+        if path.exists():
+            if on_conflict == "ask":
+                raise FileConflictError(path)
+            elif on_conflict == "rename":
+                path = self._resolve_conflict(path)
+            # on_conflict == "replace" → just overwrite, fall through
         path.write_text(content, encoding="utf-8")
         self.undo_manager.record_create(path)
         self._log("create_file", path)
@@ -111,7 +231,15 @@ class FileAgent:
         src = self._resolve_or_raise(src, "move (source)")
         if dst.is_dir():
             dst = dst / src.name
-        shutil.move(str(src), str(dst))
+        if dst.exists():
+            raise FileConflictError(dst)
+        try:
+            shutil.move(str(src), str(dst))
+        except PermissionError:
+            raise PermissionError(
+                f"Cannot move '{src.name}' — the file is open in another program. "
+                f"Please close it and try again."
+            )
         self.undo_manager.record_move(src, dst)
         self._log("move", src, dst)
         print(f"[+] Moved: {src.name} -> {dst}")
@@ -126,7 +254,15 @@ class FileAgent:
         src = self._resolve_or_raise(src, "copy (source)")
         if dst.is_dir():
             dst = dst / src.name
-        shutil.copy2(str(src), str(dst))
+        if dst.exists():
+            raise FileConflictError(dst)
+        try:
+            shutil.copy2(str(src), str(dst))
+        except PermissionError:
+            raise PermissionError(
+                f"Cannot copy '{src.name}' — the file is open in another program. "
+                f"Please close it and try again."
+            )
         self.undo_manager.record_copy(src, dst)
         self._log("copy", src, dst)
         print(f"[+] Copied: {src.name} -> {dst}")
@@ -145,7 +281,18 @@ class FileAgent:
             shutil.rmtree(str(path))
             print(f"[+] Deleted folder: {path.name}")
         else:
-            path.unlink()
+            try:
+                if path.is_dir():
+                    shutil.rmtree(str(path))
+                    print(f"[+] Deleted folder: {path.name}")
+                else:
+                    path.unlink()
+                    print(f"[+] Deleted file: {path.name}")
+            except PermissionError:
+                raise PermissionError(
+                    f"Cannot delete '{path.name}' — the file is open in another program. "
+                    f"Please close it and try again."
+                )
             print(f"[+] Deleted file: {path.name}")
         self._log("delete", path)
         return True
@@ -156,10 +303,17 @@ class FileAgent:
     def rename_file(self, file_path, new_name: str) -> Path:
         path = self.sandbox.validate(file_path, "rename")
         path = self._resolve_or_raise(path, "rename")
+        self._validate_filename(new_name)
         new_path = path.parent / new_name
         if not new_path.suffix and path.is_file():
             new_path = new_path.with_suffix(path.suffix)
-        path.rename(new_path)
+        try:
+            path.rename(new_path)
+        except PermissionError:
+            raise PermissionError(
+                f"Cannot rename '{path.name}' — the file is open in another program. "
+                f"Please close it and try again."
+            )
         self.undo_manager.record_rename(path, new_path)
         self._log("rename", path, new_path)
         print(f"[+] Renamed: {path.name} -> {new_path.name}")
@@ -272,6 +426,8 @@ class FileAgent:
         if name_contains:
             files = [f for f in files if name_contains.lower() in f.name.lower()]
         self._log("advanced_search", path)
+        if not files and name_contains:
+            return self._fuzzy_find(name_contains, str(path))
         return files
 
     # ================================================
@@ -307,7 +463,10 @@ class FileAgent:
                 return valid
         except Exception as e:
             print(f"[!] Windows Search failed, falling back: {e}")
-        return self.find_files_advanced(folder_path=search_root, name_contains=query)
+        results = self.find_files_advanced(folder_path=search_root, name_contains=query)
+        if not results:
+            return self._fuzzy_find(query, search_root)
+        return results
 
     # ================================================
     # Batch operations on multiple files
@@ -315,12 +474,15 @@ class FileAgent:
     def batch_operation(self, folder_path, operation: str,
                         extension: str = None, destination: str = None,
                         new_extension: str = None, confirmed: bool = False,
-                        min_size_kb: float = None, max_size_kb: float = None) -> dict:
+                        min_size_kb: float = None, max_size_kb: float = None,
+                        name_contains: str = None) -> dict:
         path = self.sandbox.validate(folder_path, "batch")
         if not path.is_dir():
             raise NotADirectoryError(f"Not a directory: {path}")
-        files = list(path.rglob(f"*{extension}")) if extension else [f for f in path.rglob("*") if f.is_file()]
+        files = list(path.glob(f"*{extension}")) if extension else [f for f in path.glob("*") if f.is_file()]
         files = [f for f in files if f.is_file() and not is_excluded(f)]
+        if name_contains:
+            files = [f for f in files if name_contains.lower() in f.name.lower()]
         if max_size_kb is not None:
             files = [f for f in files if f.stat().st_size / 1024 <= max_size_kb]
         if min_size_kb is not None:
@@ -336,33 +498,50 @@ class FileAgent:
         if operation == "delete":
             if REQUIRE_DELETE_CONFIRMATION and not confirmed:
                 return {"count": len(files), "files": [str(f) for f in files], "needs_confirmation": True, "message": f"Found {len(files)} file(s) to delete."}
+            files_data = []
             for f in files:
                 try:
-                    f.unlink(); results.append(str(f)); self._log("delete", f)
+                    temp_path = UNDO_TEMP_DIR / f"{str(uuid.uuid4())[:8]}_{f.name}"
+                    shutil.copy2(str(f), str(temp_path))
+                    f.unlink()
+                    results.append(str(f))
+                    files_data.append({"original_path": str(f), "temp_path": str(temp_path)})
+                    self._log("delete", f)
                 except Exception as e:
                     print(f"[!] Could not delete {f.name}: {e}")
+            self.undo_manager.record_batch("delete", files_data)
         elif operation == "move":
             if not destination:
                 raise ValueError("destination is required for move operation.")
             dst = self.sandbox.validate(destination, "batch move destination")
             dst.mkdir(parents=True, exist_ok=True)
+            files_data = []
             for f in files:
                 try:
                     new_path = dst / f.name
-                    shutil.move(str(f), str(new_path)); results.append(str(new_path)); self._log("move", f, new_path)
+                    shutil.move(str(f), str(new_path))
+                    results.append(str(new_path))
+                    files_data.append({"original_path": str(f), "new_path": str(new_path)})
+                    self._log("move", f, new_path)
                 except Exception as e:
                     print(f"[!] Could not move {f.name}: {e}")
+            self.undo_manager.record_batch("move", files_data)
         elif operation == "copy":
             if not destination:
                 raise ValueError("destination is required for copy operation.")
             dst = self.sandbox.validate(destination, "batch copy destination")
             dst.mkdir(parents=True, exist_ok=True)
+            files_data = []
             for f in files:
                 try:
                     new_path = dst / f.name
-                    shutil.copy2(str(f), str(new_path)); results.append(str(new_path)); self._log("copy", f, new_path)
+                    shutil.copy2(str(f), str(new_path))
+                    results.append(str(new_path))
+                    files_data.append({"copied_path": str(new_path)})
+                    self._log("copy", f, new_path)
                 except Exception as e:
                     print(f"[!] Could not copy {f.name}: {e}")
+            self.undo_manager.record_batch("copy", files_data)
         return {"count": len(results), "files": results, "message": f"{operation} completed on {len(results)} file(s)."}
 
     # ================================================
@@ -434,7 +613,7 @@ class FileAgent:
     # ================================================
     # Generate README.md for a project folder
     # ================================================
-    def generate_readme(self, folder_path) -> Path:
+    def generate_readme(self, folder_path, author: str = None, extra_instructions: str = None) -> Path:
         import anthropic
         from rag.reader import FileReader
         from config import ANTHROPIC_API_KEY, CLAUDE_MODEL
@@ -462,6 +641,16 @@ class FileAgent:
             )
         context = "\n\n".join(context_parts)
 
+        if author:
+            if isinstance(author, list):
+                authors_str = ", ".join(author)
+            else:
+                authors_str = author
+            author_line = f"\n8. **Authors** — {authors_str}"
+        else:
+            author_line = ""
+        extra_line = f"\n\nAdditional instructions: {extra_instructions}" if extra_instructions else ""
+
         prompt = f"""You are a technical documentation expert.
 Analyze the following project files and generate a professional README.md.
 
@@ -472,17 +661,16 @@ The README must include:
 4. **Technologies Used** — programming languages, frameworks, libraries
 5. **Features** — main features/functionality
 6. **How to Run** — setup and run instructions (infer from code)
-7. **Notes** — any important observations
+7. **Notes** — any important observations{author_line}
 
 Use proper Markdown formatting. Be concise but comprehensive.
 
 Project folder: {path.name}
 
 Files:
-{context}
+{context}{extra_line}
 
 Generate the README.md content:"""
-
         client   = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
         response = client.messages.create(
             model=CLAUDE_MODEL,
