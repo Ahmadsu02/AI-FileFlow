@@ -2,3 +2,9 @@
 venv/
 __pycache__/
 data/
+*.pyc
+
+# IDE / AI tool settings
+.idea/
+.claude/
+.vscode/
